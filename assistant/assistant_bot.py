@@ -32,6 +32,7 @@ import photo_server
 import project_updates
 import pult_sync
 import stage_plan
+import gantt_sync
 import brief_snapshot
 import update_state
 import reminders
@@ -662,8 +663,8 @@ async def project_update_draft(update: Update, context: ContextTypes.DEFAULT_TYP
 async def plan_missing(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
         return
-    if command_args(update).casefold().replace("жк ", "").strip() != "мод":
-        await update.message.reply_text("Только тестовый ЖК МОД. Формат: /сроки МОД")
+    if command_args(update).casefold().replace("жк ", "").strip() != "остров":
+        await update.message.reply_text("Только тестовый ЖК ОСТРОВ. Формат: /сроки ОСТРОВ")
         return
     try:
         data = await asyncio.wait_for(asyncio.to_thread(stage_plan.missing), timeout=35)
@@ -671,13 +672,13 @@ async def plan_missing(update: Update, context: ContextTypes.DEFAULT_TYPE):
         log.exception("Pilot stage dates unavailable")
         await update.message.reply_text("Не удалось получить даты: " + str(exc)[:400])
         return
-    lines = ["ПЛАНОВЫЕ ДАТЫ • ТЕСТ ЖК МОД"]
+    lines = ["ПЛАНОВЫЕ ДАТЫ • ТЕСТ ЖК ОСТРОВ"]
     for item in data:
         lines.append(
             f"Этап {item['этап']}: {item['название']}\n"
             f"Начало: {item['начало']}; завершение: {item['завершение']}"
         )
-    lines.append("Для предложения дат: /план МОД | этап 2 | ДД.ММ.ГГГГ | ДД.ММ.ГГГГ")
+    lines.append("Для предложения дат: /план ОСТРОВ | этап 2 | ДД.ММ.ГГГГ | ДД.ММ.ГГГГ")
     await update.message.reply_text("\n\n".join(lines))
 
 
@@ -686,8 +687,8 @@ async def plan_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     raw = command_args(update)
     parts = [p.strip() for p in raw.split("|")]
-    if len(parts) != 4 or parts[0].casefold().replace("жк ", "").strip() != "мод":
-        await update.message.reply_text("Формат: /план МОД | этап 2 | ДД.ММ.ГГГГ | ДД.ММ.ГГГГ")
+    if len(parts) != 4 or parts[0].casefold().replace("жк ", "").strip() != "остров":
+        await update.message.reply_text("Формат: /план ОСТРОВ | этап 2 | ДД.ММ.ГГГГ | ДД.ММ.ГГГГ")
         return
     match = re.fullmatch(r"этап\s*([123])", parts[1].casefold())
     if not match:
@@ -696,7 +697,7 @@ async def plan_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
     key = f"{update.effective_chat.id}:{update.message.message_id}"
     try:
         previous = await asyncio.to_thread(
-            update_state.start, update.effective_chat.id, update.message.message_id, "ЖК МОД", raw
+            update_state.start, update.effective_chat.id, update.message.message_id, "ЖК ОСТРОВ", raw
         )
         if previous["state"] != "received":
             await update.message.reply_text("Запрос уже существует, повторная подготовка запрещена.")
@@ -716,7 +717,7 @@ async def plan_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
         InlineKeyboardButton("Отменить", callback_data=f"plan_cancel:{update.message.message_id}")
     ]])
     await update.message.reply_text(
-        f"ТЕСТ ЖК МОД, этап {proposal.stage}: {proposal.stage_name}\n"
+        f"ТЕСТ ЖК ОСТРОВ, этап {proposal.stage}: {proposal.stage_name}\n"
         f"Было: {proposal.old_start or 'не указано'} — {proposal.old_end or 'не указано'}\n"
         f"Будет: {proposal.new_start} — {proposal.new_end}\n"
         "После подтверждения: даты в тестовой таблице проекта, тестовый Гант и журнал. "
@@ -737,7 +738,7 @@ async def plan_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("Некорректная кнопка")
         return
     saved = await asyncio.to_thread(update_state.get, key)
-    if not saved or saved["state"] != "ready" or saved["project"] != "ЖК МОД":
+    if not saved or saved["state"] != "ready" or saved["project"] != "ЖК ОСТРОВ":
         await query.edit_message_text("Запрос уже обработан или требует проверки")
         return
     if action == "plan_cancel":
@@ -759,6 +760,60 @@ async def plan_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Нужна ручная проверка: запись могла выполниться частично. "
             "Не повторяй подтверждение. Ошибка: " + str(exc)[:420]
         )
+
+
+async def gantt_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        return
+    project = command_args(update).casefold().replace("жк ", "").strip()
+    if project != "остров":
+        await update.message.reply_text("Пилот только ЖК ОСТРОВ. Пример: /статус_ганта ОСТРОВ")
+        return
+    try:
+        data = await asyncio.wait_for(asyncio.to_thread(gantt_sync.status), timeout=55)
+        lines = ["Гант: проверка тестового ЖК ОСТРОВ (только чтение)"]
+        for item in data:
+            mark = "требует сверки" if item["требует_сверки"] else "план совпадает"
+            lines.append(
+                f"Этап {item['этап']} — {mark}. План: "
+                f"{item['план_проекта'][0] or 'не задан'} — {item['план_проекта'][1] or 'не задан'}; "
+                f"прогноз: {item['прогноз'][0] or 'не рассчитан'} — "
+                f"{item['прогноз'][1] or 'не рассчитан'}; "
+                f"подтверждённых пауз: {item['пауз']}"
+            )
+        await update.message.reply_text("\n".join(lines))
+    except Exception as exc:
+        log.exception("Read-only Gantt status failed")
+        await update.message.reply_text("Проверка Ганта недоступна: " + str(exc)[:390])
+
+
+async def gantt_sync_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        return
+    project = command_args(update).casefold().replace("жк ", "").strip()
+    if project != "остров":
+        await update.message.reply_text("Пилот только ЖК ОСТРОВ. Пример: /синхр_гант ОСТРОВ")
+        return
+    try:
+        result = await asyncio.wait_for(asyncio.to_thread(gantt_sync.sync), timeout=85)
+        if result["changed"]:
+            msg = f"ТЕСТОВЫЙ Гант обновлён из таблицы ЖК ОСТРОВ. Обновлено диапазонов: {result['writes']}."
+        else:
+            msg = "ТЕСТОВЫЙ Гант совпадает с проектом; дополнительных изменений нет."
+        await update.message.reply_text(msg + " Рабочий Пульт и рабочий проект не менялись.")
+    except Exception as exc:
+        log.exception("Test Gantt sync failed")
+        await update.message.reply_text("Гант требует проверки: " + str(exc)[:450] + ". Рабочие таблицы не затронуты.")
+
+
+async def scheduled_gantt_sync(context: ContextTypes.DEFAULT_TYPE):
+    """No LLM decisions; only verified test project data, with hard ID guards."""
+    try:
+        result = await asyncio.to_thread(gantt_sync.sync)
+        if result["changed"]:
+            log.info("Test Gantt synced: changed=%s", result["writes"])
+    except Exception:
+        log.exception("Scheduled test Gantt sync failed; no automatic replay of source writes")
 
 
 async def pult_sync_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1503,6 +1558,8 @@ def main():
     app.add_handler(MessageHandler(filters.Regex(r"^/статус_обновления(?:\s|$)"), project_update_status))
     app.add_handler(CommandHandler("update_status", project_update_status))
     app.add_handler(MessageHandler(filters.Regex(r"^/синхр_пульт(?:\s|$)"), pult_sync_draft))
+    app.add_handler(MessageHandler(filters.Regex(r"^/статус_ганта(?:\\s|$)"), gantt_status))
+    app.add_handler(MessageHandler(filters.Regex(r"^/синхр_гант(?:\\s|$)"), gantt_sync_now))
     app.add_handler(MessageHandler(filters.Regex(r"^/сроки(?:\s|$)"), plan_missing))
     app.add_handler(MessageHandler(filters.Regex(r"^/план(?:\s|$)"), plan_draft))
     app.add_handler(CallbackQueryHandler(plan_decision, pattern=r"^plan_(?:apply|cancel):\d+$"))
@@ -1528,6 +1585,10 @@ def main():
             days=(1, 2, 3, 4, 5),  # пн–пт (в PTB 0 — воскресенье)
             chat_id=int(brief_chat),
         )
+
+    # Pilot-only projection refresh every 15 minutes. Refuses production IDs.
+    if os.environ.get("TEST_PULT_SPREADSHEET_ID") == gantt_sync.PULT and os.environ.get("PULT_SYNC_ENABLED", "").lower() == "true":
+        app.job_queue.run_repeating(scheduled_gantt_sync, interval=900, first=120)
 
     threading.Thread(target=media.preload, daemon=True).start()
     photo_server.start()
