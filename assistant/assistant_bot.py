@@ -688,7 +688,7 @@ async def prepare_project_report(update, context, project, facts):
     ]])
     await update.message.reply_text(
         "Это черновик. Изменения в таблице НЕ сохранены. Подтверждение применяется только "
-        "к перечисленным правкам и новым задачам. Пульт пока не синхронизируется автоматически.",
+        "к перечисленным правкам и новым задачам. Для ОСТРОВА после записи обновляются тестовые сводки.",
         reply_markup=kb)
 
 
@@ -1003,12 +1003,13 @@ async def gantt_sync_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def scheduled_gantt_sync(context: ContextTypes.DEFAULT_TYPE):
     """No LLM decisions; only verified test project data, with hard ID guards."""
-    try:
-        result = await asyncio.to_thread(gantt_sync.sync)
-        if result["changed"]:
-            log.info("Test Gantt synced: changed=%s", result["writes"])
-    except Exception:
-        log.exception("Scheduled test Gantt sync failed; no automatic replay of source writes")
+    for label, fn in (("Pult", gantt_sync.sync_summary), ("Gantt", gantt_sync.sync)):
+        try:
+            result = await asyncio.to_thread(fn)
+            if result["changed"]:
+                log.info("Test %s projection synced", label)
+        except Exception:
+            log.exception("Scheduled test %s sync failed; no replay of source writes", label)
 
 
 async def pult_sync_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1197,18 +1198,6 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
         proposal = project_updates.Proposal.model_validate_json(saved["proposal_json"])
         changed = await asyncio.to_thread(project_updates.apply, proposal)
         await asyncio.to_thread(update_state.save, request_key, "applied", detail=", ".join(changed))
-        await query.edit_message_text(
-            "Google Sheets подтвердил обновление: " + ", ".join(changed)
-            + ". Проверю, требуется ли синхронизация тестового Пульта."
-        )
-        try:
-            await propose_pult_sync_after_project(
-                update, context, proposal.project, int(message_id)
-            )
-        except Exception:
-            # The project update is already durable and must remain "applied"
-            # even if sending the optional Pult follow-up fails.
-            log.exception("Optional Pult follow-up failed after project write")
     except Exception as e:
         log.exception("project update apply failed")
         await asyncio.to_thread(update_state.save, request_key, "needs_review", detail=str(e))
@@ -1216,6 +1205,30 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
             "Запись могла выполниться частично. Повтор запрещён до проверки "
             "тестовой таблицы и журнала. Ошибка: " + str(e)[:700]
         )
+        return
+
+    # Source write already verified; projection failures cannot invalidate it.
+    try:
+        await query.edit_message_text("Google Sheets подтвердил обновление: " + ", ".join(changed))
+    except Exception:
+        log.exception("Telegram acknowledgement failed after durable project write")
+    if proposal.project == gantt_sync.PROJECT:
+        results = []
+        for label, fn in (("Пульт", gantt_sync.sync_summary), ("Гант", gantt_sync.sync)):
+            try:
+                await asyncio.to_thread(fn)
+                results.append(label + ": проверен и актуален")
+            except Exception:
+                log.exception("Test projection failed after durable report: %s", label)
+                results.append(label + ": требуется проверка")
+        await context.bot.send_message(update.effective_chat.id,
+            "Отчёт сохранён. Панель пересчитывается формулами.\n" + "\n".join(results)
+            + "\nПри сбое повторять запись отчёта не нужно.")
+    else:
+        try:
+            await propose_pult_sync_after_project(update, context, proposal.project, int(message_id))
+        except Exception:
+            log.exception("Optional Pult follow-up failed after project write")
 
 
 # ---------- Режим выезда ----------
