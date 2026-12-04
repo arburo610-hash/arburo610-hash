@@ -472,6 +472,10 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if allowed(update) and context.chat_data.get("report_project") and not context.chat_data.get("visit"):
+        project = context.chat_data.pop("report_project")
+        await prepare_project_report(update, context, project, update.message.text)
+        return
     visit = context.chat_data.get("visit")
     if visit and allowed(update):
         visit.items.append(visits.Item(kind="text", caption=update.message.text, time=now_hm()))
@@ -498,6 +502,12 @@ async def project_update_draft(update: Update, context: ContextTypes.DEFAULT_TYP
     if not project or not facts:
         await update.message.reply_text("Укажите проект и фактические изменения после символа |.")
         return
+    await prepare_project_report(update, context, project, facts)
+
+
+async def prepare_project_report(update, context, project, facts):
+    if not allowed(update):
+        return
     request_key = f"{update.effective_chat.id}:{update.message.message_id}"
     try:
         saved = await asyncio.to_thread(
@@ -519,14 +529,19 @@ async def project_update_draft(update: Update, context: ContextTypes.DEFAULT_TYP
         "Приняла обновление по проекту. Проверяю существующие записи и готовлю "
         "предложение. Пока ничего в таблицы не записываю."
     )
+    phase = "чтение Google Sheets"
+    started = time.monotonic()
     try:
         current = await asyncio.wait_for(
-            asyncio.to_thread(project_updates.context_for, project), timeout=25
+            asyncio.to_thread(project_updates.context_for, project), timeout=90
         )
+        log.info("Project report context loaded in %.1fs", time.monotonic() - started)
+        phase = "анализ OpenAI"
+        started = time.monotonic()
         instruction = (
             "Ты готовишь ТОЛЬКО проект точечных правок Google Sheets. "
             "Используй название проекта и ТОЛЬКО существующие ID задач/этапов. "
-            "Не добавляй и не удаляй строки, не меняй суммы, даты, авансы, акты, "
+            "Новые задачи предложи в new_tasks. Не удаляй строки, не меняй суммы, даты, авансы, акты, "
             "не выдавай выполнение работ за документальное закрытие. "
             "Не заменяй утверждённые клиентом решения. "
             "СЛОВА «этап завершён», «ТЗ собрано» или «планировка утверждена» "
@@ -599,15 +614,18 @@ async def project_update_draft(update: Update, context: ContextTypes.DEFAULT_TYP
             [{"type": "text", "text": instruction
               + "\\nПроектный контекст: " + json.dumps(current, ensure_ascii=False)
               + "\\nНовое сообщение дизайнера: " + facts}],
-            project_updates.Proposal), timeout=75)
+            project_updates.Proposal), timeout=180)
+        log.info("Project report analysis completed in %.1fs", time.monotonic() - started)
+        phase = "проверка предложения по таблицам"
         if parsed is None:
+            await asyncio.to_thread(update_state.save, request_key, "failed", detail="OpenAI не вернул предложение")
             await update.message.reply_text("Не удалось извлечь изменения. Ничего не записано.")
             return
         parsed.project = current["проект"]
         parsed.source_message = facts
-        parsed = await asyncio.to_thread(project_updates.prepare, parsed, facts)
+        parsed = await asyncio.wait_for(asyncio.to_thread(project_updates.prepare, parsed, facts), timeout=90)
         if parsed.patches or parsed.new_tasks:
-            await asyncio.to_thread(project_updates.validate, parsed)
+            await asyncio.wait_for(asyncio.to_thread(project_updates.validate, parsed), timeout=90)
             context.chat_data["pending_project_update"] = parsed
             await asyncio.to_thread(
                 update_state.save, request_key, "ready", parsed.model_dump_json()
@@ -619,11 +637,11 @@ async def project_update_draft(update: Update, context: ContextTypes.DEFAULT_TYP
                 "Недостаточно однозначных записей для изменения"
             )
     except asyncio.TimeoutError:
-        await asyncio.to_thread(update_state.save, request_key, "failed", detail="Превышено время обработки")
-        log.warning("project update timed out for project %s", project)
+        await asyncio.to_thread(update_state.save, request_key, "failed", detail="Превышено время: " + phase)
+        log.warning("Project report timeout: %s (%s)", project, phase)
         await update.message.reply_text(
-            "Не удалось завершить проверку за установленное время. "
-            "Ничего не записано. Попробуй позже или пришли только один вопрос по проекту."
+            f"Превышено время: {phase}. Ничего не записано. "
+            "Исходный отчёт сохранён. /повтор_отчета — повторить анализ без записи."
         )
         return
     except Exception as e:
@@ -641,7 +659,7 @@ async def project_update_draft(update: Update, context: ContextTypes.DEFAULT_TYP
             + (f" ({patch.reason[:90]})" if patch.reason else ""))
     for task in parsed.new_tasks:
         lines.append(f"Новая задача: {task.title} ({task.stage}; {task.responsible}; "
-                     f"приоритет {task.priority}; следующий шаг: {task.next_step})")
+                     f"приоритет {task.priority}; зависимость: {task.dependency or 'нет'}; следующий шаг: {task.next_step})")
     if parsed.unresolved:
         lines.append("Требует уточнения или отдельного согласования:")
         lines.extend("• " + x[:230] for x in parsed.unresolved)
@@ -657,8 +675,40 @@ async def project_update_draft(update: Update, context: ContextTypes.DEFAULT_TYP
     ]])
     await update.message.reply_text(
         "Это черновик. Изменения в таблице НЕ сохранены. Подтверждение применяется только "
-        "к перечисленным существующим ячейкам. Пульт пока не синхронизируется автоматически.",
+        "к перечисленным правкам и новым задачам. Пульт пока не синхронизируется автоматически.",
         reply_markup=kb)
+
+
+async def retry_project_report(update, context):
+    if not allowed(update):
+        return
+    saved = await asyncio.to_thread(update_state.latest, update.effective_chat.id)
+    if not saved or saved["state"] != "failed" or not saved["source_text"]:
+        await update.message.reply_text("Повтор разрешён только для последнего неудачного отчёта без записи. /статус_обновления")
+        return
+    # Failed planning commands must not be replayed as reports.
+    if saved["source_text"].lstrip().startswith("/"):
+        await update.message.reply_text("Последний запрос не является управленческим отчётом.")
+        return
+    await prepare_project_report(update, context, saved["project"], saved["source_text"])
+
+
+async def report_mode(update, context):
+    if not allowed(update):
+        return
+    if context.chat_data.get("visit"):
+        await update.message.reply_text("Сначала заверши текущий выезд.")
+        return
+    project = command_args(update).strip()
+    if project.casefold() == "отмена":
+        context.chat_data.pop("report_project", None)
+        await update.message.reply_text("Режим отчёта отменён.")
+        return
+    if not project or "|" in project:
+        await update.message.reply_text("Формат: /отчет ОСТРОВ. Затем пришли одно голосовое или текстовое сообщение.")
+        return
+    context.chat_data["report_project"] = project
+    await update.message.reply_text("Режим отчёта: " + project + ". Пришли голосовое или текст. Запись только после подтверждения. /отчет отмена — выход.")
 
 
 async def plan_missing(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1234,6 +1284,11 @@ async def inbox_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if kind == "video":
             frames = await asyncio.to_thread(media.video_frames, path, inbox.INBOX_DIR)
     if kind == "voice" and transcript:
+        if context.chat_data.get("report_project"):
+            project = context.chat_data.pop("report_project")
+            await msg.reply_text("🎙 " + transcript[:3500])
+            await prepare_project_report(update, context, project, transcript)
+            return
         # голосовое вдогонку к фото — подпись к ним; иначе понимаем его так же, как текст
         if await attach_comment(update, context, transcript, voice_path=path):
             return
@@ -1687,11 +1742,15 @@ def main():
     app.add_handler(MessageHandler(filters.Regex(r"^/разобрать"), inbox_sort))
     app.add_handler(MessageHandler(filters.Regex(r"^/обновить(?:\s|$)"), project_update_draft))
     app.add_handler(CommandHandler("update_project", project_update_draft))
+    app.add_handler(CommandHandler("report", report_mode))
+    app.add_handler(MessageHandler(filters.Regex(r"^/отч[её]т(?:\s|$)"), report_mode))
+    app.add_handler(CommandHandler("retry_report", retry_project_report))
+    app.add_handler(MessageHandler(filters.Regex(r"^/повтор_отчета(?:\s|$)"), retry_project_report))
     app.add_handler(MessageHandler(filters.Regex(r"^/статус_обновления(?:\s|$)"), project_update_status))
     app.add_handler(CommandHandler("update_status", project_update_status))
     app.add_handler(MessageHandler(filters.Regex(r"^/синхр_пульт(?:\s|$)"), pult_sync_draft))
-    app.add_handler(MessageHandler(filters.Regex(r"^/статус_ганта(?:\\s|$)"), gantt_status))
-    app.add_handler(MessageHandler(filters.Regex(r"^/синхр_гант(?:\\s|$)"), gantt_sync_now))
+    app.add_handler(MessageHandler(filters.Regex(r"^/статус_ганта(?:\s|$)"), gantt_status))
+    app.add_handler(MessageHandler(filters.Regex(r"^/синхр_гант(?:\s|$)"), gantt_sync_now))
     app.add_handler(MessageHandler(filters.Regex(r"^/пауза(?:\s|$)"), pause_draft))
     app.add_handler(MessageHandler(filters.Regex(r"^/возобновить(?:\s|$)"), resume_draft))
     app.add_handler(CallbackQueryHandler(pause_decision, pattern=r"^pause_(?:apply|cancel):\d+$"))
