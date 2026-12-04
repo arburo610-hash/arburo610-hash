@@ -65,6 +65,9 @@ def _stage_rows(ws):
         if stage in out:
             raise ValueError("Повторный номер этапа")
         out[stage] = {key:val(key) for key in required}
+        for optional in ("Статус выполнения работ", "Статус документооборота"):
+            if optional in columns:
+                out[stage][optional] = val(optional)
         for key in ("План: старт","План: завершение","Факт: старт","Факт: завершение","Прогноз: старт","Прогноз: конец"):
             _date(out[stage][key])
     if set(out)!={1,2,3}:
@@ -131,7 +134,7 @@ def _projection(stage, weeks, pause_intervals):
     return {
         "start":at("План: старт"),"end":at("План: завершение"),
         "actual_start":at("Факт: старт"),"actual_end":at("Факт: завершение"),
-        "stage_status":at("Статус этапа"),"advance":at("Аванс"),"act":at("Акт"),
+        "stage_status":at("Статус этапа"),"work_status":at("Статус выполнения работ"),"advance":at("Аванс"),"act":at("Акт"),
         "pred_start":at("Прогноз: старт"),"pred_end":at("Прогноз: конец"),
         "paused":paused,
         "plan_marks":_marks(weeks,start,end),
@@ -163,7 +166,7 @@ def sync():
             s=_projection(stages[i],weeks,pauses[i])
             src=(list(source_rows[i-1])+[""]*31)[:31]
             proposed=[s["start"],s["end"],s["actual_start"],s["actual_end"],
-                      s["stage_status"],src[8],s["advance"],s["act"]]
+                      s["stage_status"],s["work_status"] or src[8],s["advance"],s["act"]]
             # Keep source columns N:AA and AB:AD coherent with stage data.
             dates=[s["pred_start"],s["pred_end"],s["paused"]]
             proposed_marks=s["plan_marks"]
@@ -171,14 +174,14 @@ def sync():
                              "Нет плановых дат")
             blocks={
                 f"D{9+i}:H{9+i}":proposed[:5],
-                f"J{9+i}:K{9+i}":proposed[6:8],
+                f"I{9+i}:K{9+i}":proposed[5:8],
                 f"L{9+i}":[proposed_status],
                 f"N{9+i}:AA{9+i}":proposed_marks,
                 f"AB{9+i}:AD{9+i}":dates
             }
             now_display={
                 f"D{9+i}:H{9+i}":src[3:8],
-                f"J{9+i}:K{9+i}":src[9:11],
+                f"I{9+i}:K{9+i}":src[8:11],
                 f"L{9+i}":src[11:12],
                 f"N{9+i}:AA{9+i}":src[13:27],
                 f"AB{9+i}:AD{9+i}":src[27:30]
