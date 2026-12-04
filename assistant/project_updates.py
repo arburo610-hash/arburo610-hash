@@ -74,7 +74,9 @@ def _snapshot(project_name):
         if len(matches) != 1:
             raise ValueError(f"Раздел {section}: нужен ровно один лист")
         tabs[section] = matches[0]
-    ranges = ["'" + tabs[k].title.replace("'", "''") + "'!A:Z" for k in sections]
+    # The journal has only eight columns; do not request beyond its grid.
+    ranges = ["'" + tabs[k].title.replace("'", "''") + "'!" +
+              ("A:H" if k == "журнал" else "A:Z") for k in sections]
     values = book.values_batch_get(ranges, params={"valueRenderOption": "FORMATTED_VALUE"}).get("valueRanges", [])
     if len(values) != len(sections):
         raise RuntimeError("Неполный ответ Google Sheets")
@@ -141,6 +143,8 @@ def inspect_patch(project_name, patch: Patch, snapshot=None):
     actual = row[column] if len(row) > column else ""
     if actual != patch.expected:
         raise ValueError(f"Запись {patch.record_id} изменилась: поле «{patch.column}» сейчас «{actual}»")
+    if patch.value.lstrip().startswith("="):
+        raise ValueError("Формулы в управленческих правках запрещены")
     if not patch.value.strip() or patch.value == actual:
         raise ValueError("Новое значение пустое либо совпадает со старым")
     return ws, index + 1, column + 1
@@ -241,6 +245,8 @@ def apply(proposal: Proposal):
     if not spreadsheet_id:
         raise PermissionError("Для проекта не указана тестовая копия")
     sheets._assert_test_write_allowed(spreadsheet_id)
+    # Recheck the journal and exact test target before any write.
+    _snapshot(proposal.project)
     # No blind bulk replacement. Stop on conflict and report what was already written.
     validate(proposal)
     changed = []
