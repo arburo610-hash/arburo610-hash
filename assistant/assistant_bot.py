@@ -580,7 +580,7 @@ async def prepare_project_report(update, context, project, facts):
             "«Документы подготовлены», «Передано заказчику», «Ожидаем подписания», "
             "«Акт подписан», «Этап закрыт». Не считай подписанным акт без прямого "
             "подтверждения. Работы этапа 1 завершены, но акта нет: «Работы выполнены» "
-            "и «Не подготовлен». Эскизы этапа 2 уже в работе: производственный "
+            "и документальный статус по фактическому состоянию акта. Эскизы этапа 2 уже в работе: производственный "
             "статус «В работе». Старое поле «Статус этапа» не меняй. "
             "Конкретные новые действия предлагай в new_tasks, а не в unresolved. "
             "Не создавай дублирующие задачи и не выдумывай сроки. "
@@ -607,13 +607,24 @@ async def prepare_project_report(update, context, project, facts):
             "Если задача новая, добавь её в new_tasks с понятным названием, "
             "не проси пользователя самому создавать её в таблице. "
             "Не меняй Пульт, не делай юридических выводов по актам. "
+            "Для закрытия задачи используй статус Готово и заполни evidence точной цитатой "
+            "из нового сообщения, подтверждающей именно эту работу. Покажи соответствие "
+            "названию задачи в reason. Передача финальной планировки подтверждает, что к её "
+            "разработке уже приступили, но не подтверждает создание файла ArchiCAD или систематизацию анкеты. "
+            "Не переноси ожидание оплаты следующего этапа в старую задачу разработки планировки. "
+            "Для зависимости укажи дословный фрагмент условия в value или dependency, "
+            "а в evidence или dependency_evidence — дословную цитату, связывающую условие с действием. "
+            "Если сказано после получения оплаты, не добавляй условие подписания акта. "
+            "Не добавляй передачу чека в бухгалтерию, если об этом не сказано. "
+            "Отправленный акт: Ожидаем подписания, если это прямо сообщено. "
+            "Выставленный счёт не означает полученный аванс. "
             "Верни только строго структурированные поля. "
         )
         parsed = await asyncio.wait_for(asyncio.to_thread(
             gpt_backend.parse_content,
             [{"type": "text", "text": instruction
-              + "\\nПроектный контекст: " + json.dumps(current, ensure_ascii=False)
-              + "\\nНовое сообщение дизайнера: " + facts}],
+              + "\nПроектный контекст: " + json.dumps(current, ensure_ascii=False)
+              + "\nНовое сообщение дизайнера: " + facts}],
             project_updates.Proposal), timeout=180)
         log.info("Project report analysis completed in %.1fs", time.monotonic() - started)
         phase = "проверка предложения по таблицам"
@@ -648,15 +659,17 @@ async def prepare_project_report(update, context, project, facts):
         await asyncio.to_thread(update_state.save, request_key, "failed", detail=str(e))
         log.exception("project update draft failed")
         await update.message.reply_text(
-            "Не удалось подготовить правки: " + str(e)[:800] + "\\nНичего не изменено.")
+            "Не удалось подготовить правки: " + str(e)[:800] + "\nНичего не изменено.")
         return
 
+    task_titles = {x.get("ID"): x.get("Задача", "") for x in current.get("задачи", [])}
     lines = ["Предложение для " + parsed.project + ":", parsed.summary]
     for i, patch in enumerate(parsed.patches, 1):
         lines.append(
-            f"{i}. {patch.section} #{patch.record_id}, {patch.column}: "
-            f"«{patch.expected[:100]}» → «{patch.value[:180]}»"
-            + (f" ({patch.reason[:90]})" if patch.reason else ""))
+            f"{i}. {patch.section} #{patch.record_id} {task_titles.get(patch.record_id, '') if patch.section == 'задачи' else ''} — {patch.column}: "
+            f"«{patch.expected}» → «{patch.value}»"
+            + (f" ({patch.reason})" if patch.reason else "")
+            + (f"\nОснование: «{patch.evidence}»" if patch.evidence else ""))
     for task in parsed.new_tasks:
         lines.append(f"Новая задача: {task.title} ({task.stage}; {task.responsible}; "
                      f"приоритет {task.priority}; зависимость: {task.dependency or 'нет'}; следующий шаг: {task.next_step})")
@@ -666,9 +679,9 @@ async def prepare_project_report(update, context, project, facts):
     if not parsed.patches and not parsed.new_tasks:
         lines.append("Нет однозначных изменений или новых задач. Ничего не записано.")
         context.chat_data.pop("pending_project_update", None)
-        await send_long(context.bot, update.effective_chat.id, "\\n".join(lines))
+        await send_long(context.bot, update.effective_chat.id, "\n".join(lines))
         return
-    await send_long(context.bot, update.effective_chat.id, "\\n".join(lines))
+    await send_long(context.bot, update.effective_chat.id, "\n".join(lines))
     kb = InlineKeyboardMarkup([[
         InlineKeyboardButton("Подтвердить изменения", callback_data=f"project_apply:{update.message.message_id}"),
         InlineKeyboardButton("Отменить", callback_data=f"project_cancel:{update.message.message_id}")
