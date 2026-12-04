@@ -109,6 +109,33 @@ class BriefSnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot["проекты"][0]["источник"], "тестовая копия проекта")
         self.assertIn("без тестовой подмены", snapshot["проекты"][1]["источник"])
 
+    def test_selection_separates_review_and_prioritizes_current_stage(self):
+        today = __import__("datetime").date(2026, 12, 5)
+        stages = [{"№": "1", "Статус выполнения работ": "Работы выполнены"},
+                  {"№": "2", "Статус выполнения работ": "В работе"}]
+        def task(id, stage, title, **extra):
+            return brief_snapshot._annotate_task(dict(
+                {"ID": id, "Этап": stage, "Задача": title, "Ответственный": "Я",
+                 "Статус": "Не начата"}, **extra), today, stages)
+        tasks = [task("OLD", "Подготовка к этапу 1", "Создать файл проекта"),
+                 task("LATER", "Этап 3", "Дозамеры"),
+                 task("CURRENT", "Этап 2", "Эскизы"),
+                 task("WAIT", "Этап 2", "Начать работу", **{"Зависит от / ожидаем": "Ожидаем оплаты"})]
+        snap = {"проекты": [
+            {"проект": "Архив", "сведения_пульта": {"Статус": "Завершён"}},
+            {"проект": "Активный", "сведения_пульта": {"Статус": "В работе"},
+             "разделы": {"этапы": {"записи": stages, "состояние": "доступен"},
+                         "задачи": {"записи": tasks, "состояние": "доступен"},
+                         "вопросы": {"записи": [], "состояние": "доступен"}}}]}
+        result = brief_snapshot.select_brief(snap)
+        project = result["активные"][0]
+        self.assertEqual(project["мои кандидаты"][0]["ID"], "CURRENT")
+        self.assertNotIn("OLD", [x["ID"] for x in project["мои кандидаты"]])
+        self.assertEqual(project["сверка (только проверить, не исполнять)"][0]["ID"], "OLD")
+        self.assertEqual(project["условные действия"][0]["ID"], "WAIT")
+        self.assertEqual(result["архив"][0]["проект"], "Архив")
+        self.assertEqual(result["фокус (кандидаты или сверка, не план дня)"][0]["ID"], "CURRENT")
+
     def test_completed_project_not_queried(self):
         with patch.object(brief_snapshot.sheets, "list_projects", return_value=[
             {"Проект": "ЖК Талисман", "Статус": "Завершён"}
