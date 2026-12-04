@@ -303,7 +303,10 @@ def sync_summary():
             changes.append({"range": address, "values": [desired]})
         if date_changed:
             changes.append({"range": date_address, "values": [[confirmed_date.strftime(FMT)]]})
-        ws.batch_update(changes, raw=True)
+        # gspread batch_update mutates the range dictionaries in place,
+        # qualifying each range with the worksheet title. Keep our originals
+        # local so verification cannot prepend the worksheet title twice.
+        ws.batch_update([dict(change) for change in changes], raw=True)
         for change in changes:
             actual = ws.get(change["range"], value_render_option="FORMATTED_VALUE")
             if not actual or [str(v) for v in actual[0]] != [str(v) for v in change["values"][0]]:

@@ -109,11 +109,19 @@ class GanttSyncTests(unittest.TestCase):
             if address == "K2": return [["05.12.2026"]]
             raise AssertionError(address)
         ws.get.side_effect = read
+        sent = []
+        def mutate_ranges(changes, **kwargs):
+            sent.extend(dict(change) for change in changes)
+            # Match gspread's in-place qualification of supplied ranges.
+            for change in changes:
+                change["range"] = "'Проекты'!" + change["range"]
+        ws.batch_update.side_effect = mutate_ranges
         with patch.object(mod, "_guard"), patch.object(mod.sheets, "_gc", return_value=client, create=True), \
              patch.object(mod.sheets, "_test_override_id", return_value=mod.TEST, create=True), \
              patch.object(mod.sheets, "_cache", {}, create=True):
             self.assertTrue(mod.sync_summary()["changed"])
-            ws.batch_update.assert_called_once_with([{"range": "K2", "values": [["05.12.2026"]]}], raw=True)
+            ws.batch_update.assert_called_once()
+            self.assertEqual(sent, [{"range": "K2", "values": [["05.12.2026"]]}])
             row[10] = "05.12.2026"
             ws.batch_update.reset_mock()
             self.assertFalse(mod.sync_summary()["changed"])
