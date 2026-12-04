@@ -68,6 +68,41 @@ class BriefSnapshotTests(unittest.TestCase):
         }, today)
         self.assertFalse(task["Срок приходится на дату брифа"])
 
+    def test_brief_intent(self):
+        for phrase in ("Подготовь актуальный управленческий отчёт по всем моим активным проектам",
+                       "Дай сводку по всем проектам", "сводка", "утренний бриф"):
+            self.assertTrue(brief_snapshot.is_brief_request(phrase), phrase)
+        for phrase in ("Запиши отчёт по всем проектам", "Что по ЖК МОД?",
+                       "Отправь отчёт по всем проектам", "Фото обоев"):
+            self.assertFalse(brief_snapshot.is_brief_request(phrase), phrase)
+
+    def test_task_categories(self):
+        today = __import__("datetime").date(2026, 12, 5)
+        stage = {"№": "1", "Статус выполнения работ": "Работы выполнены"}
+        prep = brief_snapshot._annotate_task({
+            "Этап": "Подготовка к этапу 1", "Задача": "Создать файл проекта",
+            "Ответственный": "Я", "Статус": "Не начата"
+        }, today, [stage])
+        self.assertIn("не повторять", prep["Категория для брифа"])
+        ready = brief_snapshot._annotate_task({
+            "Этап": "Этап 2", "Задача": "Доработать эскизы", "Ответственный": "Я"
+        }, today)
+        self.assertIn("кандидат на выполнение", ready["Категория для брифа"])
+        waiting = brief_snapshot._annotate_task({
+            "Этап": "Этап 1", "Задача": "Оформить чек", "Ответственный": "Я",
+            "Зависит от / ожидаем": "Ожидаем оплаты"
+        }, today, [stage])
+        self.assertIn("ожидание", waiting["Категория для брифа"])
+        self.assertFalse(ready["Срок приходится на дату брифа"])
+
+    def test_test_source_uses_override_for_each_project(self):
+        projects = [{"Проект": "ЖК ОСТРОВ", "Статус": "В работе"},
+                    {"Проект": "Другой", "Статус": "В работе"}]
+        with patch.object(brief_snapshot.sheets, "list_projects", return_value=projects), patch.object(brief_snapshot.sheets, "pult_read_source", return_value="ТЕСТОВЫЙ Пульт"), patch.object(brief_snapshot.sheets, "_test_override_id", side_effect=lambda p: "test" if p["Проект"] == "ЖК ОСТРОВ" else None), patch.object(brief_snapshot.sheets, "read_project_section", return_value={"записи": []}), patch.object(brief_snapshot.reminders, "find", return_value=[]):
+            snapshot = brief_snapshot.gather()
+        self.assertEqual(snapshot["проекты"][0]["источник"], "тестовая копия проекта")
+        self.assertIn("без тестовой подмены", snapshot["проекты"][1]["источник"])
+
     def test_completed_project_not_queried(self):
         with patch.object(brief_snapshot.sheets, "list_projects", return_value=[
             {"Проект": "ЖК Талисман", "Статус": "Завершён"}

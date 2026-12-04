@@ -371,6 +371,9 @@ async def reply(update: Update, context: ContextTypes.DEFAULT_TYPE, user_text: s
     if not allowed(update):
         await update.message.reply_text(f"Доступ закрыт. Ваш Telegram ID: {update.effective_user.id}")
         return
+    if brief_snapshot.is_brief_request(user_text):
+        await brief(update, context)
+        return
     await context.bot.send_chat_action(update.effective_chat.id, "typing")
     history = context.chat_data.setdefault("history", [])
     try:
@@ -480,6 +483,9 @@ async def text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if visit and allowed(update):
         visit.items.append(visits.Item(kind="text", caption=update.message.text, time=now_hm()))
         await update.message.reply_text("📝 Записала в выезд")
+        return
+    if allowed(update) and brief_snapshot.is_brief_request(update.message.text):
+        await brief(update, context)
         return
     if allowed(update) and recent_photo_ids(context):
         await context.bot.send_chat_action(update.effective_chat.id, "typing")
@@ -1314,6 +1320,10 @@ async def inbox_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             project = context.chat_data.pop("report_project")
             await msg.reply_text("🎙 " + transcript[:3500])
             await prepare_project_report(update, context, project, transcript)
+            return
+        if brief_snapshot.is_brief_request(transcript):
+            await msg.reply_text(f"🎙 {transcript[:1000]}")
+            await brief(update, context)
             return
         # голосовое вдогонку к фото — подпись к ним; иначе понимаем его так же, как текст
         if await attach_comment(update, context, transcript, voice_path=path):
