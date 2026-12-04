@@ -215,6 +215,67 @@ def sync():
         sheets._cache.clear()
         return {"changed":True,"writes":len(expected_rows)}
 
+def sync_summary():
+    """Mirror only formula-backed Ostrov summary into the pinned test Pult.
+    No project facts are authored here; no LLM, dates or document decisions.
+    """
+    with _LOCK:
+        _guard()
+        record = sheets.find_project(PROJECT)
+        if sheets._test_override_id(record) != TEST:
+            raise PermissionError("Не совпадает тестовая привязка ОСТРОВА")
+        client = sheets._gc()
+        panel = client.open_by_key(TEST).worksheet("00 Панель")
+        values = panel.get("A3:E6", value_render_option="FORMATTED_VALUE")
+        if len(values) != 4:
+            raise ValueError("Неполная панель ОСТРОВА")
+        expected_labels = [
+            ("Проект", "Активные задачи"),
+            ("Статус проекта", "В ожидании"),
+            ("Текущий этап", "Блокирующие вопросы"),
+            ("План завершения этапа", "Актуальные решения"),
+        ]
+        for row, labels in zip(values, expected_labels):
+            if len(row) != 5 or (row[0], row[3]) != labels:
+                raise ValueError("Структура панели изменилась")
+        if values[0][1] != PROJECT:
+            raise PermissionError("Панель относится к другому проекту")
+        if any(not row[1] or row[1].startswith("#") for row in values[1:]):
+            raise ValueError("Сводка панели не рассчитана")
+        counts = [row[4] for row in values]
+        if any(not re.fullmatch(r"\\d+", str(v)) for v in counts):
+            raise ValueError("Некорректные счётчики панели")
+        ws = client.open_by_key(PULT).worksheet("Проекты")
+        rows = ws.get("A1:I30", value_render_option="FORMATTED_VALUE")
+        headers = ["Проект","Статус","Текущий этап / период","Ближайший срок",
+                   "Активные задачи","В ожидании","Блокеры","Актуальные решения","Таблица управления"]
+        if not rows or rows[0] != headers:
+            raise ValueError("Изменены заголовки тестового Пульта")
+        matches = [(i, row) for i, row in enumerate(rows[1:], 2) if row and row[0] == PROJECT]
+        if len(matches) != 1:
+            raise ValueError("Нужна единственная строка ОСТРОВА")
+        number, row = matches[0]
+        if len(row) != 9 or sheets._spreadsheet_id(row[8]) != TEST:
+            raise PermissionError("Строка Пульта не связана с тестовой копией")
+        address = f"B{number}:H{number}"
+        entered = ws.get(address, value_render_option="FORMULA")
+        if any(str(v).startswith("=") for v in (entered[0] if entered else [])):
+            raise ValueError("В Пульте появились формулы; перезапись запрещена")
+        # D displays the source's date summary, including missing actual dates.
+        desired = [values[1][1], values[2][1], values[3][1]] + [int(v) for v in counts]
+        if [str(v) for v in row[1:8]] == [str(v) for v in desired]:
+            return {"changed": False}
+        # Check the row again before replacing the derived fields.
+        if ws.get(f"A{number}:I{number}", value_render_option="FORMATTED_VALUE") != [row]:
+            raise RuntimeError("Строка Пульта изменилась; повторить сверку")
+        ws.update([desired], range_name=address, raw=True)
+        actual = ws.get(address, value_render_option="FORMATTED_VALUE")
+        if not actual or [str(v) for v in actual[0]] != [str(v) for v in desired]:
+            raise RuntimeError("Синхронизация сводки не подтверждена")
+        sheets._cache.clear()
+        return {"changed": True}
+
+
 def status():
     """Read-only compare; never write when user is only checking status."""
     _guard()
