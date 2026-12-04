@@ -162,10 +162,29 @@ def _quote_matches(quote, source):
     return bool(quote and quote.strip() and quote.strip().casefold() in source.casefold())
 
 
-def completion_evidence(quote, source):
-    """Require a literal, affirmative, completed action in its source context."""
+def literal_completion_quote(quote, source):
+    """Recover the exact source spelling for whitespace, case and ё/е variants only."""
+    if not quote or not quote.strip():
+        return ""
+    # No word substitutions, omitted words or paraphrases. Exact substring wins.
+    q = quote.strip().strip("«»“”\"").strip()
+    if not q:
+        return ""
+    hit = re.search(re.escape(q), source, re.I)
+    if hit:
+        return hit.group(0)
+    pattern = r"\s+".join(re.escape(word) for word in q.rstrip(".!?").split())
+    pattern = re.sub("[еёЕЁ]", "[её]", pattern)
+    hit = re.search(pattern, source, re.I) if pattern else None
+    return hit.group(0) if hit else ""
+
+
+def completion_diagnostic(quote, source):
+    """Return a reason for rejection, or an empty string for valid evidence."""
+    if not quote or not quote.strip():
+        return "цитата не указана"
     if not _quote_matches(quote, source):
-        return False
+        return "цитата не совпадает дословно с исходным сообщением"
     q = quote.casefold().strip().replace("ё", "е")
     source = source.casefold().replace("ё", "е")
     # Inspect the sentence containing each literal occurrence as well as the
@@ -192,10 +211,12 @@ def completion_evidence(quote, source):
         r"завершен|разложен|проверен|загружен|оформлен|проведен|"
         r"заполнен|внесен)(?:а|о|ы)?\b"
     )
-    if re.search(negative, q) or re.search(generic_stage, q):
-        return False
+    if re.search(generic_stage, q):
+        return "общее завершение этапа не подтверждает конкретную задачу"
+    if re.search(negative, q):
+        return "цитата содержит отрицание, неполное выполнение или условие/будущее действие"
     if not re.search(completed, q):
-        return False
+        return "в цитате нет поддерживаемой формы завершённого действия"
     for hit in re.finditer(re.escape(q), source):
         left = max(source.rfind(".", 0, hit.start()), source.rfind("!", 0, hit.start()),
                    source.rfind("?", 0, hit.start()), source.rfind("\n", 0, hit.start())) + 1
@@ -203,8 +224,35 @@ def completion_evidence(quote, source):
         right = min((i for i in stops if i >= 0), default=len(source))
         sentence = source[left:right]
         if not re.search(negative, sentence) and not re.search(generic_stage, sentence):
-            return True
-    return False
+            return ""
+    return "исходное предложение содержит отрицание, неполное выполнение, условие или общее завершение этапа"
+
+
+def completion_evidence(quote, source):
+    return not completion_diagnostic(quote, source)
+
+
+def redundant_stage_note(patch, source, completion_quotes):
+    """Suppress only demonstrably redundant append-only completion notes.
+
+    Genuine changes to stage status, blockers and next steps remain eligible.
+    """
+    if patch.section != "этапы" or patch.column != "Блокер / примечание":
+        return False
+    if not patch.expected or not patch.value.startswith(patch.expected):
+        return False
+    addition = patch.value[len(patch.expected):].strip()
+    if not addition:
+        return False
+    # Every added statement must duplicate the evidence for a proposed closure.
+    # No guessing that other stage information is redundant.
+    statements = [s.strip(" \t.;!?") for s in re.split(r"[.!?;\n]+", addition) if s.strip(" \t.;!?")]
+    if not statements:
+        return False
+    normalized = [q.strip(" \t.;!?").casefold() for q in completion_quotes
+                  if completion_evidence(q, source)]
+    return all(any(statement.casefold() == q or statement.casefold() in q
+                   for q in normalized) for statement in statements)
 
 
 def grounded_dependency(value, quote, source):
@@ -222,15 +270,26 @@ def prepare(proposal: Proposal, source_message: str = ""):
     accepted = []
     rejected = []
     duplicate = set()
+    completion_quotes = []
+    for patch in proposal.patches:
+        if patch.section == "задачи" and patch.column == "Статус" and patch.value == "Готово":
+            exact = literal_completion_quote(patch.evidence, source_message)
+            if exact:
+                patch.evidence = exact
+            if completion_evidence(patch.evidence, source_message):
+                completion_quotes.append(patch.evidence)
     for patch in proposal.patches:
         key = (patch.section, patch.record_id, patch.column)
         if key in duplicate:
             rejected.append(f"{patch.section} #{patch.record_id}: повторная правка «{patch.column}» — проверить вручную")
             continue
         duplicate.add(key)
+        if redundant_stage_note(patch, source_message, completion_quotes):
+            continue
         if patch.section == "задачи" and patch.column == "Статус" and patch.value == "Готово":
-            if not completion_evidence(patch.evidence, source_message):
-                rejected.append(f"Задача #{patch.record_id}: нет дословного основания выполнения конкретной задачи")
+            diagnostic = completion_diagnostic(patch.evidence, source_message)
+            if diagnostic:
+                rejected.append(f"Задача #{patch.record_id}: {diagnostic}. Цитата: «{patch.evidence[:100]}»")
                 continue
         if patch.section == "задачи" and patch.column == "Зависит от / ожидаем":
             if not grounded_dependency(patch.value, patch.evidence, source_message):
@@ -279,7 +338,11 @@ def validate(proposal: Proposal):
     if not proposal.patches and not proposal.new_tasks:
         raise ValueError("Нет конкретных изменений для записи")
     snapshot = _snapshot(proposal.project)
+    completion_quotes = [patch.evidence for patch in proposal.patches
+                         if patch.section == "задачи" and patch.column == "Статус" and patch.value == "Готово"]
     for patch in proposal.patches:
+        if redundant_stage_note(patch, proposal.source_message, completion_quotes):
+            raise ValueError("Повторное внесение выполненных задач в примечание этапа: подготовь новое предложение")
         if patch.section == "задачи" and patch.column == "Статус" and patch.value == "Готово" and not completion_evidence(patch.evidence, proposal.source_message):
             raise ValueError("Нет подтверждённого основания закрытия задачи")
         if patch.section == "задачи" and patch.column == "Зависит от / ожидаем" and not grounded_dependency(patch.value, patch.evidence, proposal.source_message):

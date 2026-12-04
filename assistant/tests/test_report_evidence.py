@@ -5,10 +5,12 @@ import ast
 import pathlib
 import re
 import unittest
+from types import SimpleNamespace
 
 SOURCE = (pathlib.Path(__file__).resolve().parents[1] / "project_updates.py").read_text(encoding="utf-8")
 tree = ast.parse(SOURCE)
-names = {"_quote_matches", "completion_evidence", "grounded_dependency"}
+names = {"_quote_matches", "literal_completion_quote", "completion_diagnostic",
+         "completion_evidence", "redundant_stage_note", "grounded_dependency"}
 module = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names], type_ignores=[])
 ns = {"re": re}
 exec(compile(module, "project_updates.py", "exec"), ns)
@@ -74,6 +76,31 @@ class ReportEvidenceTests(unittest.TestCase):
             ("работы выполнены", "Этап 1: работы выполнены"),
         ):
             self.assertFalse(completion(quote, source), (quote, source))
+
+    def test_literal_recovery_is_formatting_only(self):
+        source = "Ответы заказчиков на анкету систематизированы и использованы при подготовке технического задания."
+        recover = ns["literal_completion_quote"]
+        exact = recover("«Ответы заказчиков  на анкету систематизированы.»", source)
+        self.assertEqual(exact, "Ответы заказчиков на анкету систематизированы")
+        self.assertTrue(completion(exact, source))
+        self.assertEqual(recover("Ответы анкеты систематизированы", source), "")
+        self.assertEqual(recover("Систематизировала ответы анкеты", source), "")
+        self.assertEqual(ns["completion_diagnostic"]("", source), "цитата не указана")
+        self.assertIn("не совпадает дословно", ns["completion_diagnostic"]("Ответы анкеты систематизированы", source))
+        self.assertTrue(ns["completion_diagnostic"]("Файл создан", "Файл создан не полностью"))
+        self.assertTrue(ns["completion_diagnostic"]("создам файл", "создам файл"))
+
+    def test_redundant_stage_note_only_for_literal_duplicate(self):
+        source = "Файл создан. Ответы систематизированы. Ожидаем оплаты."
+        patch = SimpleNamespace(section="этапы", column="Блокер / примечание",
+                                expected="Ожидаем подписания.",
+                                value="Ожидаем подписания. Файл создан. Ответы систематизированы.")
+        guard = ns["redundant_stage_note"]
+        self.assertTrue(guard(patch, source, ["Файл создан.", "Ответы систематизированы."]))
+        patch.value += " Ожидаем оплаты."
+        self.assertFalse(guard(patch, source, ["Файл создан.", "Ответы систематизированы."]))
+        patch.value = "Файл создан."
+        self.assertFalse(guard(patch, source, ["Файл создан."]))
 
     def test_negated_completion(self):
         self.assertFalse(completion("не передала планировку", "не передала планировку"))
