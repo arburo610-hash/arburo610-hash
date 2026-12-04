@@ -63,7 +63,7 @@ def is_brief_request(text):
 
 
 def _stage_number(value):
-    match = re.search(r"\bэтап\s*(\d+)\b|^\s*(\d+)\s*[.]", str(value or "").casefold())
+    match = re.search(r"\bэтап(?:у|а|е|ом)?\s*(\d+)\b|^\s*(\d+)\s*[.]", str(value or "").casefold())
     return int(match.group(1) or match.group(2)) if match else None
 
 

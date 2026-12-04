@@ -76,6 +76,12 @@ class BriefSnapshotTests(unittest.TestCase):
                        "Отправь отчёт по всем проектам", "Фото обоев"):
             self.assertFalse(brief_snapshot.is_brief_request(phrase), phrase)
 
+    def test_stage_number_inflections(self):
+        for label in ("Этап 1", "Подготовка к этапу 1", "Подготовка этапа 1",
+                      "Работа над этапом 1", "1. Планировка"):
+            self.assertEqual(brief_snapshot._stage_number(label), 1, label)
+        self.assertIsNone(brief_snapshot._stage_number("Вне этапа"))
+
     def test_task_categories(self):
         today = __import__("datetime").date(2026, 12, 5)
         stage = {"№": "1", "Статус выполнения работ": "Работы выполнены"}
