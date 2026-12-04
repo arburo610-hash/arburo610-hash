@@ -53,27 +53,59 @@ DOCUMENT_STATUSES = {
 
 
 
-def context_for(project_name):
+def _snapshot(project_name):
+    """One metadata lookup and one batch values read for the report."""
     project = sheets.find_project(project_name)
     if not project:
         raise ValueError("Не найден проект в Пульте")
+    if sheets._pult_read_id() != sheets.PILOT_TEST_PULT_ID:
+        raise PermissionError("Отчёты разрешены только в тестовом Пульте")
+    sheet_id = sheets._test_override_id(project)
+    if sheet_id not in {"1aHDxoWqo5jVpSIlPb1KsEwjGfnvH-x2ceUI_e6ftflU",
+                        "1xPpsq2TLWRPqFMtRza2XraVvUKMZOuZw6VY1u2_YvIw"}:
+        raise PermissionError("Нет проверенной тестовой копии проекта")
+    sheets._assert_test_write_allowed(sheet_id)
+    book = sheets._gc().open_by_key(sheet_id)
+    worksheets = book.worksheets()
+    sections = ("этапы", "задачи", "журнал")
+    tabs = {}
+    for section in sections:
+        matches = [w for w in worksheets if w.title.startswith(sheets.SECTIONS[section])]
+        if len(matches) != 1:
+            raise ValueError(f"Раздел {section}: нужен ровно один лист")
+        tabs[section] = matches[0]
+    ranges = ["'" + tabs[k].title.replace("'", "''") + "'!A:Z" for k in sections]
+    values = book.values_batch_get(ranges, params={"valueRenderOption": "FORMATTED_VALUE"}).get("valueRanges", [])
+    if len(values) != len(sections):
+        raise RuntimeError("Неполный ответ Google Sheets")
+    grids = {k: v.get("values", []) for k, v in zip(sections, values)}
+    for k in sections:
+        if not grids[k]:
+            raise ValueError(f"Раздел {k}: отсутствуют заголовки")
+    return project, tabs, grids
+
+
+def context_for(project_name):
+    project, tabs, grids = _snapshot(project_name)
     result = {"проект": project.get("Проект"), "пульт": {
         "Статус": project.get("Статус"), "Текущий этап / период": project.get("Текущий этап / период")}}
-    for section in ("этапы", "задачи"):
-        result[section] = sheets.read_project_section(project_name, section, only_open=False)["записи"][-70:]
-    result["журнал"] = sheets.read_project_section(project_name, "журнал", only_open=False)["записи"][-12:]
+    for section in ("этапы", "задачи", "журнал"):
+        records = sheets._rows_as_dicts(grids[section])
+        result[section] = records[-12:] if section == "журнал" else records
     return result
 
 
-def _existing_task_titles(project_name):
-    data = sheets.read_project_section(project_name, "задачи", only_open=False)["записи"]
+def _existing_task_titles(project_name, snapshot=None):
+    if snapshot is None:
+        snapshot = _snapshot(project_name)
+    data = sheets._rows_as_dicts(snapshot[2]["задачи"])
     return {x.get("Задача", "").strip().casefold() for x in data}
 
 
-def inspect_new_task(project_name, task: NewTask):
+def inspect_new_task(project_name, task: NewTask, snapshot=None):
     if not task.title.strip():
         raise ValueError("Пустое название задачи")
-    if task.title.strip().casefold() in _existing_task_titles(project_name):
+    if task.title.strip().casefold() in _existing_task_titles(project_name, snapshot):
         raise ValueError("Задача с таким названием уже существует")
     if len(task.title) > 180:
         raise ValueError("Название задачи слишком длинное")
@@ -81,7 +113,7 @@ def inspect_new_task(project_name, task: NewTask):
         raise ValueError("Не указано основание задачи")
 
 
-def inspect_patch(project_name, patch: Patch):
+def inspect_patch(project_name, patch: Patch, snapshot=None):
     if patch.column not in ALLOWED_FIELDS[patch.section]:
         raise ValueError(f"Запрещено изменять поле {patch.section}: {patch.column}")
     if patch.section == "этапы":
@@ -89,8 +121,10 @@ def inspect_patch(project_name, patch: Patch):
             raise ValueError("Недопустимый производственный статус")
         if patch.column == "Статус документооборота" and patch.value not in DOCUMENT_STATUSES:
             raise ValueError("Подписание акта и закрытие этапа требуют отдельной процедуры")
-    _project, _sheet_id, ws = sheets._project_sheet(project_name, patch.section)
-    grid = ws.get_all_values()
+    if snapshot is None:
+        snapshot = _snapshot(project_name)
+    ws = snapshot[1][patch.section]
+    grid = snapshot[2][patch.section]
     head_idx = next((i for i, row in enumerate(grid) if patch.column in row), None)
     if head_idx is None:
         raise ValueError(f"Нет столбца «{patch.column}»")
@@ -117,6 +151,7 @@ def prepare(proposal: Proposal, source_message: str = ""):
 
     Called when drafting, never writes to Google Sheets.
     """
+    snapshot = _snapshot(proposal.project)
     accepted = []
     rejected = []
     duplicate = set()
@@ -145,7 +180,7 @@ def prepare(proposal: Proposal, source_message: str = ""):
             )
             continue
         try:
-            inspect_patch(proposal.project, patch)
+            inspect_patch(proposal.project, patch, snapshot)
             accepted.append(patch)
         except (ValueError, KeyError) as exc:
             rejected.append(
@@ -154,7 +189,7 @@ def prepare(proposal: Proposal, source_message: str = ""):
             )
     proposal.patches = accepted
     unique_tasks = []
-    existing = _existing_task_titles(proposal.project)
+    existing = _existing_task_titles(proposal.project, snapshot)
     seen = set()
     for task in proposal.new_tasks:
         title = task.title.strip().casefold()
@@ -175,7 +210,7 @@ def prepare(proposal: Proposal, source_message: str = ""):
             )
             task.dependency = ""
         try:
-            inspect_new_task(proposal.project, task)
+            inspect_new_task(proposal.project, task, snapshot)
         except ValueError as exc:
             rejected.append(f"Новая задача «{task.title}»: {exc}")
             continue
@@ -189,10 +224,11 @@ def prepare(proposal: Proposal, source_message: str = ""):
 def validate(proposal: Proposal):
     if not proposal.patches and not proposal.new_tasks:
         raise ValueError("Нет конкретных изменений для записи")
+    snapshot = _snapshot(proposal.project)
     for patch in proposal.patches:
-        inspect_patch(proposal.project, patch)
+        inspect_patch(proposal.project, patch, snapshot)
     for task in proposal.new_tasks:
-        inspect_new_task(proposal.project, task)
+        inspect_new_task(proposal.project, task, snapshot)
     return True
 
 
