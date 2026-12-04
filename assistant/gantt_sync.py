@@ -106,9 +106,13 @@ def _weeks(ws):
     return weeks
 
 def _marks(weeks, start, end, pause_intervals=()):
-    if not start or not end:
+    if pause_intervals:
+        # Draw even if the stage has no initial schedule; don't invent a date.
+        # The interval is a real, individually approved pause record.
+        pass
+    elif not start or not end:
         return [""]*len(weeks)
-    if end<start:
+    elif end<start:
         raise ValueError("Конец этапа ранее начала")
     if pause_intervals:
         # Pause intervals are [start, resume_date), never invent a future
@@ -164,7 +168,6 @@ def sync():
             src=list(source_rows[i-1])+[""]*31
             proposed=[s["start"],s["end"],s["actual_start"],s["actual_end"],
                       s["stage_status"],src[8],s["advance"],s["act"]]
-            changes=[(f"D{9+i}:K{9+i}",proposed)]
             # Keep source columns N:AA and AB:AD coherent with stage data.
             dates=[s["pred_start"],s["pred_end"],s["paused"]]
             proposed_marks=s["plan_marks"]
@@ -204,6 +207,33 @@ def sync():
         for ws,address,values in expected_rows:
             got=ws.get(address)
             actual=(got[0] if got else [])+[""]*len(values)
-            if actual[:len(values)]!=values:
+            if [str(x) for x in actual[:len(values)]]!=[str(x) for x in values]:
                 raise RuntimeError(f"Синхронизация не подтверждена: {ws.title} {address}")
+        sheets._cache.clear()
         return {"changed":True,"writes":len(expected_rows)}
+
+def status():
+    """Read-only compare; never write when user is only checking status."""
+    _guard()
+    client=sheets._gc()
+    project=client.open_by_key(TEST)
+    pult=client.open_by_key(PULT)
+    stages=_stage_rows(project.worksheet("02 Этапы"))
+    pauses=_pauses(project.worksheet("Паузы | ТЕСТ"))
+    gantt=pult.worksheet("Гант | ТЕСТ")
+    _weeks(gantt)
+    source_rows=gantt.get("A10:AE12")
+    if len(source_rows)!=3:
+        raise ValueError("В Ганте нет трёх строк ЖК ОСТРОВ")
+    lines=[]
+    for i,r in enumerate(source_rows,1):
+        if len(r)<3 or r[:3]!=[PROJECT,str(i),stages[i]["Этап"]]:
+            raise ValueError("Не совпадают названия и номера этапов Ганта")
+        d=stages[i]
+        stage_plan=(d["План: старт"],d["План: завершение"])
+        gantt_plan=tuple((r+[""]*31)[3:5])
+        lines.append({"этап":i,"название":d["Этап"],"план_проекта":stage_plan,
+                      "план_ганта":gantt_plan,
+                      "прогноз":(d["Прогноз: старт"],d["Прогноз: конец"]),
+                      "пауз":len(pauses[i]),"требует_сверки":stage_plan!=gantt_plan})
+    return lines
