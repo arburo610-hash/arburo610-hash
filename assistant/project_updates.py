@@ -220,9 +220,19 @@ def completion_diagnostic(quote, source):
     for hit in re.finditer(re.escape(q), source):
         left = max(source.rfind(".", 0, hit.start()), source.rfind("!", 0, hit.start()),
                    source.rfind("?", 0, hit.start()), source.rfind("\n", 0, hit.start())) + 1
-        stops = [source.find(c, hit.end()) for c in ".!?\n"]
-        right = min((i for i in stops if i >= 0), default=len(source))
+        # A literal quotation may already include its terminal punctuation.
+        # Searching from hit.end() alone would skip that delimiter and include
+        # the next, unrelated sentence (e.g. a future payment condition).
+        end = hit.end()
+        if source[hit.start():end].rstrip().endswith((".", "!", "?")):
+            right = end
+        else:
+            stops = [source.find(c, end) for c in ".!?\n"]
+            right = min((i for i in stops if i >= 0), default=len(source))
         sentence = source[left:right]
+        # Do not accept a question as confirmation of completed work.
+        if sentence.rstrip().endswith("?") or (right < len(source) and source[right] == "?"):
+            continue
         if not re.search(negative, sentence) and not re.search(generic_stage, sentence):
             return ""
     return "исходное предложение содержит отрицание, неполное выполнение, условие или общее завершение этапа"

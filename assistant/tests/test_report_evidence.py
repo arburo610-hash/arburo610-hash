@@ -57,6 +57,29 @@ class ReportEvidenceTests(unittest.TestCase):
             self.assertTrue(completion(quote, report), quote)
         self.assertFalse(completion("К разработке стилистической концепции приступлю", report))
 
+    def test_full_sentence_quote_does_not_consume_following_sentence(self):
+        report = ("Рабочий файл проекта в ArchiCAD создан. "
+                  "Ответы заказчиков на анкету систематизированы и использованы при подготовке технического задания. "
+                  "К разработке стилистической концепции приступлю после получения аванса второго этапа.")
+        for quote in ("Рабочий файл проекта в ArchiCAD создан.",
+                      "Ответы заказчиков на анкету систематизированы и использованы при подготовке технического задания."):
+            self.assertTrue(completion(quote, report), quote)
+        self.assertFalse(completion("К разработке стилистической концепции приступлю после получения аванса второго этапа.", report))
+
+    def test_sentence_boundary_preserves_local_negation_and_questions(self):
+        for quote, source in (
+            ("файл создан.", "Файл еще не создан."), # nonliteral
+            ("файл создан.", "Почти файл создан. Затем отправлю альбом."),
+            ("файл создан", "Файл создан не полностью. Затем отправлю альбом."),
+            ("файл создан.", "Не уверен, что файл создан. Следующий шаг согласование."),
+            ("Файл создан?", "Файл создан? Потом подготовлю альбом."),
+            ("Файл создан", "Файл создан? Потом подготовлю альбом."),
+        ):
+            self.assertFalse(completion(quote, source), (quote, source))
+        self.assertTrue(completion("Альбом отправлен!", "Альбом отправлен! Теперь нужно дождаться ответа."))
+        self.assertTrue(completion("Файл создан.", "Акт еще не подписан. Файл создан. Жду оплаты."))
+        self.assertFalse(completion("Файл создан", "Файл создан частично, после получения материалов доделаю."))
+
     def test_passive_and_active_forms(self):
         for phrase in ("Файл создан", "Файл создала", "Документы подготовлены",
                        "Планировка согласована", "Альбом отправлен", "Обмеры получены",
