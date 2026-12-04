@@ -33,6 +33,7 @@ import project_updates
 import pult_sync
 import stage_plan
 import gantt_sync
+import pause_actions
 import brief_snapshot
 import update_state
 import reminders
@@ -759,6 +760,137 @@ async def plan_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             "Нужна ручная проверка: запись могла выполниться частично. "
             "Не повторяй подтверждение. Ошибка: " + str(exc)[:420]
+        )
+
+
+async def pause_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Preview a real, user-reported customer pause without changing a sheet."""
+    if not allowed(update):
+        return
+    args = [p.strip() for p in command_args(update).split("|")]
+    if len(args) != 4 or args[0].casefold().replace("жк ", "").strip() != "остров":
+        await update.message.reply_text(
+            "Формат: /пауза ОСТРОВ | этап 1 | ДД.ММ.ГГГГ | Причина от заказчика\n"
+            "Дата — первый день паузы. Только тестовый ЖК ОСТРОВ."
+        )
+        return
+    match = re.fullmatch(r"этап\s*([123])", args[1].casefold())
+    if not match:
+        await update.message.reply_text("Укажи этап 1, этап 2 или этап 3.")
+        return
+    key = f"{update.effective_chat.id}:{update.message.message_id}"
+    try:
+        prior = await asyncio.to_thread(
+            update_state.start, update.effective_chat.id, update.message.message_id,
+            "ЖК ОСТРОВ", update.message.text
+        )
+        if prior["state"] != "received":
+            await update.message.reply_text("Такое предложение уже зарегистрировано.")
+            return
+        proposal = await asyncio.wait_for(
+            asyncio.to_thread(pause_actions.draft_start, int(match.group(1)), args[2], args[3]),
+            timeout=45
+        )
+        await asyncio.to_thread(update_state.save, key, "ready", proposal.model_dump_json())
+    except Exception as exc:
+        log.warning("Pilot pause draft failed: %s", type(exc).__name__)
+        await asyncio.to_thread(update_state.save, key, "review", detail=str(exc))
+        await update.message.reply_text("Черновик паузы не подготовлен: " + str(exc)[:460])
+        return
+    buttons = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Подтвердить паузу (ТЕСТ)", callback_data=f"pause_apply:{update.message.message_id}"),
+        InlineKeyboardButton("Отменить", callback_data=f"pause_cancel:{update.message.message_id}")
+    ]])
+    await update.message.reply_text(
+        f"ЖК ОСТРОВ · Этап {proposal.stage} · {proposal.pause_id}\n"
+        f"Начало паузы: {proposal.start}\nПричина: {proposal.reason}\n"
+        "Подтверждение создаст клиентскую паузу в тестовом проекте. "
+        "Пока нет даты возобновления, конечный прогноз не утверждается. "
+        "Срок по договору автоматически НЕ продлевается.",
+        reply_markup=buttons
+    )
+
+
+async def resume_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Preview resuming the sole active pause of a stage."""
+    if not allowed(update):
+        return
+    args = [p.strip() for p in command_args(update).split("|")]
+    if len(args) != 3 or args[0].casefold().replace("жк ", "").strip() != "остров":
+        await update.message.reply_text(
+            "Формат: /возобновить ОСТРОВ | этап 1 | ДД.ММ.ГГГГ\n"
+            "Дата — первый день возобновления, не входит в паузу."
+        )
+        return
+    match = re.fullmatch(r"этап\s*([123])", args[1].casefold())
+    if not match:
+        await update.message.reply_text("Укажи этап 1, этап 2 или этап 3.")
+        return
+    key = f"{update.effective_chat.id}:{update.message.message_id}"
+    try:
+        prior = await asyncio.to_thread(
+            update_state.start, update.effective_chat.id, update.message.message_id,
+            "ЖК ОСТРОВ", update.message.text
+        )
+        if prior["state"] != "received":
+            await update.message.reply_text("Запрос возобновления уже зарегистрирован.")
+            return
+        proposal = await asyncio.wait_for(
+            asyncio.to_thread(pause_actions.draft_resume, int(match.group(1)), args[2]),
+            timeout=45
+        )
+        await asyncio.to_thread(update_state.save, key, "ready", proposal.model_dump_json())
+    except Exception as exc:
+        log.warning("Pilot pause resume draft failed: %s", type(exc).__name__)
+        await asyncio.to_thread(update_state.save, key, "review", detail=str(exc))
+        await update.message.reply_text("Не удалось подготовить возобновление: " + str(exc)[:460])
+        return
+    buttons = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Подтвердить возобновление (ТЕСТ)", callback_data=f"pause_apply:{update.message.message_id}"),
+        InlineKeyboardButton("Отменить", callback_data=f"pause_cancel:{update.message.message_id}")
+    ]])
+    await update.message.reply_text(
+        f"ЖК ОСТРОВ · Этап {proposal.stage} · {proposal.pause_id}\n"
+        f"Пауза с {proposal.start}; работа возобновлена: {proposal.resume}.\n"
+        "После подтверждения запись будет закрыта, а прогноз и тестовый Гант "
+        "пересчитаны. Договорный срок не будет переписан.",
+        reply_markup=buttons
+    )
+
+
+async def pause_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    if not allowed(update):
+        return
+    try:
+        action, msg_id = query.data.split(":", 1)
+        key = f"{update.effective_chat.id}:{int(msg_id)}"
+    except (ValueError, AttributeError):
+        await query.edit_message_text("Некорректная кнопка.")
+        return
+    saved = await asyncio.to_thread(update_state.get, key)
+    if not saved or saved["state"] != "ready" or saved["project"] != "ЖК ОСТРОВ":
+        await query.edit_message_text("Запрос уже обработан или требует проверки.")
+        return
+    if action == "pause_cancel":
+        await asyncio.to_thread(update_state.save, key, "cancelled")
+        await query.edit_message_text("Отменено. Пауза не менялась.")
+        return
+    if not await asyncio.to_thread(update_state.claim_apply, key):
+        await query.edit_message_text("Повторная запись заблокирована.")
+        return
+    try:
+        proposal = pause_actions.PauseProposal.model_validate_json(saved["proposal_json"])
+        result = await asyncio.to_thread(pause_actions.apply, proposal)
+        await asyncio.to_thread(update_state.save, key, "applied", detail=result)
+        await query.edit_message_text("ТЕСТ · " + result)
+    except Exception as exc:
+        log.exception("Pause may require manual reconciliation")
+        await asyncio.to_thread(update_state.save, key, "needs_review", detail=str(exc))
+        await query.edit_message_text(
+            "Нужна ручная сверка: событие могло сохраниться в тестовом проекте, "
+            "а Гант — не обновиться. Повторно не подтверждай.\n" + str(exc)[:430]
         )
 
 
@@ -1560,6 +1692,9 @@ def main():
     app.add_handler(MessageHandler(filters.Regex(r"^/синхр_пульт(?:\s|$)"), pult_sync_draft))
     app.add_handler(MessageHandler(filters.Regex(r"^/статус_ганта(?:\\s|$)"), gantt_status))
     app.add_handler(MessageHandler(filters.Regex(r"^/синхр_гант(?:\\s|$)"), gantt_sync_now))
+    app.add_handler(MessageHandler(filters.Regex(r"^/пауза(?:\s|$)"), pause_draft))
+    app.add_handler(MessageHandler(filters.Regex(r"^/возобновить(?:\s|$)"), resume_draft))
+    app.add_handler(CallbackQueryHandler(pause_decision, pattern=r"^pause_(?:apply|cancel):\d+$"))
     app.add_handler(MessageHandler(filters.Regex(r"^/сроки(?:\s|$)"), plan_missing))
     app.add_handler(MessageHandler(filters.Regex(r"^/план(?:\s|$)"), plan_draft))
     app.add_handler(CallbackQueryHandler(plan_decision, pattern=r"^plan_(?:apply|cancel):\d+$"))
