@@ -137,7 +137,10 @@ def apply(proposal):
     ws = _ws()
     existing = _rows(ws)
     if proposal.action == "start":
-        _parse(proposal.start)
+        if _parse(proposal.start) > datetime.datetime.now(ZoneInfo("Europe/Moscow")).date():
+            raise ValueError("Нельзя начать паузу в будущем")
+        if not (8 <= len(proposal.reason.strip()) <= 400):
+            raise ValueError("Не указана причина паузы")
         if _active(existing, proposal.stage):
             raise ValueError("Пауза появилась после предпросмотра; запись отменена")
         if any(x["ID паузы"] == proposal.pause_id for _,x in existing):
@@ -160,6 +163,8 @@ def apply(proposal):
         if any(current[i] for i in list(range(8)) + list(range(9,12))):
             raise ValueError("Свободная строка содержит данные: нужна проверка")
         # Never overwrite I: formula computing the number of working days.
+        if not ws.acell(f"I{target}", value_render_option="FORMULA").value:
+            raise ValueError("У строки паузы нет формулы рабочих дней — запись запрещена")
         ws.batch_update([
             {"range":f"A{target}:H{target}","values":[record[:8]]},
             {"range":f"J{target}:L{target}","values":[record[9:12]]},
@@ -169,7 +174,8 @@ def apply(proposal):
             raise RuntimeError("Пауза могла записаться, но проверка не прошла; повторное подтверждение запрещено")
         msg=f"Пауза {proposal.pause_id} началась {proposal.start}, этап {proposal.stage}"
     elif proposal.action == "resume":
-        _parse(proposal.resume)
+        if _parse(proposal.resume) > datetime.datetime.now(ZoneInfo("Europe/Moscow")).date():
+            raise ValueError("Нельзя подтверждать будущее возобновление")
         found=[(row,x) for row,x in existing if x["ID паузы"]==proposal.pause_id]
         if len(found)!=1 or found[0][0]!=proposal.row:
             raise ValueError("Пауза перемещена после предпросмотра")
