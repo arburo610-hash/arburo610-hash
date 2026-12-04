@@ -149,7 +149,21 @@ def apply(proposal):
                   "","Активна","Заказчик","Telegram: подтверждено дизайнером",
                   "", "Да",stamp,
                   "Влияет на рабочий прогноз; продление договорного срока требует отдельной проверки."]
-        ws.append_row(record,value_input_option="USER_ENTERED")
+        # The sheet has prefilled formulas in I2:I160. append_row would
+        # skip past those formulas and may expand into unformatted rows.
+        # Write the first genuinely unused, preformatted pause slot instead.
+        existing_ids = {row for row, _ in existing}
+        target = next((row for row in range(2, 161) if row not in existing_ids), None)
+        if target is None:
+            raise ValueError("Нет свободных строк для клиентских пауз")
+        current = (ws.row_values(target) + [""] * COLUMN_COUNT)[:COLUMN_COUNT]
+        if any(current[i] for i in list(range(8)) + list(range(9,12))):
+            raise ValueError("Свободная строка содержит данные: нужна проверка")
+        # Never overwrite I: formula computing the number of working days.
+        ws.batch_update([
+            {"range":f"A{target}:H{target}","values":[record[:8]]},
+            {"range":f"J{target}:L{target}","values":[record[9:12]]},
+        ],value_input_option="USER_ENTERED")
         confirmed=[x for _,x in _rows(ws) if x["ID паузы"]==proposal.pause_id]
         if len(confirmed)!=1 or confirmed[0]["Статус"]!="Активна":
             raise RuntimeError("Пауза могла записаться, но проверка не прошла; повторное подтверждение запрещено")
