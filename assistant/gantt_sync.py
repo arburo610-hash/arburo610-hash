@@ -243,7 +243,7 @@ def sync_summary():
         if any(not row[1] or row[1].startswith("#") for row in values[1:]):
             raise ValueError("Сводка панели не рассчитана")
         counts = [row[4] for row in values]
-        if any(not re.fullmatch(r"\\d+", str(v)) for v in counts):
+        if any(not re.fullmatch(r"\d+", str(v)) for v in counts):
             raise ValueError("Некорректные счётчики панели")
         ws = client.open_by_key(PULT).worksheet("Проекты")
         rows = ws.get("A1:I30", value_render_option="FORMATTED_VALUE")
