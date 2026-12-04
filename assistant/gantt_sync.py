@@ -1,0 +1,209 @@
+"""Read-only project -> write-only TEST Gantt projection for ЖК ОСТРОВ.
+
+The signed contract's initial dates remain in the project sheet.  This sync
+never edits any project document, stage, pause record or initial calculation.
+It refreshes only the pinned test Gantt and the presentation's pause cells.
+"""
+import datetime
+import logging
+import os
+import re
+import threading
+from zoneinfo import ZoneInfo
+import sheets
+
+LOG = logging.getLogger("assistant.gantt_sync")
+PULT = "1a5ZQWEG6EB576NO8XYxXZ2zMTvYY8p4XYSbctQayF6M"
+TEST = "1aHDxoWqo5jVpSIlPb1KsEwjGfnvH-x2ceUI_e6ftflU"
+PRODUCTION = "1Uey8MstJ_jbJBriHRTKg5dtnS6pqzvvqSWQYS1oq6C4"
+PROJECT = "ЖК ОСТРОВ"
+_LOCK = threading.RLock()
+ORIGIN = datetime.date(1899, 12, 30)
+FMT = "%d.%m.%Y"
+
+def _date(value):
+    if isinstance(value, datetime.date):
+        return value
+    if isinstance(value, (int, float)):
+        return ORIGIN + datetime.timedelta(days=int(value))
+    if not value:
+        return None
+    try:
+        return datetime.datetime.strptime(str(value).strip(), FMT).date()
+    except ValueError as exc:
+        raise ValueError("Недопустимая дата в проектной таблице: ожидается ДД.ММ.ГГГГ") from exc
+
+def _guard():
+    if TEST == PRODUCTION or os.environ.get("TEST_PULT_SPREADSHEET_ID", "").strip() != PULT:
+        raise PermissionError("Требуется закреплённый тестовый Пульт")
+    if sheets._pult_read_id() != PULT or sheets.PULT_ID == PULT:
+        raise PermissionError("Нельзя заменять рабочий Пульт тестовым")
+    if os.environ.get("PULT_SYNC_ENABLED", "").lower() != "true":
+        raise PermissionError("Синхронизация тестового Ганта отключена")
+    project = sheets.find_project(PROJECT)
+    if not project or project.get("Проект") != PROJECT:
+        raise PermissionError("ЖК ОСТРОВ отсутствует в тестовом Пульте")
+    if sheets._spreadsheet_id(project.get("Таблица управления", "")) != TEST:
+        raise PermissionError("Пульт указывает не на проверенную тестовую копию ЖК ОСТРОВ")
+
+def _stage_rows(ws):
+    values = ws.get_all_values()
+    required = ("№","Этап","План: старт","План: завершение","Факт: старт",
+                "Факт: завершение","Статус этапа","Аванс","Акт",
+                "Прогноз: старт","Прогноз: конец","Паузы, раб. дни")
+    if not values or not set(required).issubset(values[0]):
+        raise ValueError("Изменены заголовки тестового листа этапов")
+    columns = {h:i for i,h in enumerate(values[0])}
+    out = {}
+    for cells in values[1:]:
+        def val(key):
+            j=columns[key]
+            return cells[j].strip() if j<len(cells) else ""
+        if val("№") not in {"1","2","3"}:
+            continue
+        stage=int(val("№"))
+        if stage in out:
+            raise ValueError("Повторный номер этапа")
+        out[stage] = {key:val(key) for key in required}
+        for key in ("План: старт","План: завершение","Факт: старт","Факт: завершение","Прогноз: старт","Прогноз: конец"):
+            _date(out[stage][key])
+    if set(out)!={1,2,3}:
+        raise ValueError("Отсутствуют строки этапов 1–3")
+    return out
+
+def _pauses(ws):
+    rows = ws.get_all_values()
+    required=("Этап №","Начало паузы","Дата возобновления","Статус","Влияет на прогноз")
+    if not rows or not set(required).issubset(rows[0]):
+        raise ValueError("Изменены заголовки листа пауз")
+    cols={h:i for i,h in enumerate(rows[0])}
+    output={1:[],2:[],3:[]}
+    for r in rows[1:]:
+        def get(h):
+            i=cols[h]
+            return r[i].strip() if i<len(r) else ""
+        if get("Этап №") not in ("1","2","3") or get("Влияет на прогноз")!="Да":
+            continue
+        state=get("Статус")
+        if state not in ("Завершена","Активна"):
+            continue
+        start=_date(get("Начало паузы"))
+        end=_date(get("Дата возобновления")) if state=="Завершена" else datetime.datetime.now(ZoneInfo("Europe/Moscow")).date()+datetime.timedelta(days=1)
+        if not start or not end or end<=start:
+            raise ValueError("Недопустимый интервал клиентской паузы")
+        output[int(get("Этап №"))].append((start,end))
+    return output
+
+def _weeks(ws):
+    raw=ws.get("N3:AA3",value_render_option="UNFORMATTED_VALUE")
+    if not raw or len(raw[0])!=14:
+        raise ValueError("Недельная шкала Ганта отсутствует")
+    weeks=[_date(x) for x in raw[0]]
+    if any(w is None or w.weekday()!=0 for w in weeks):
+        raise ValueError("Некорректная недельная шкала")
+    if any(weeks[i+1]-weeks[i]!=datetime.timedelta(days=7) for i in range(13)):
+        raise ValueError("Недельная шкала не последовательна")
+    return weeks
+
+def _marks(weeks, start, end, pause_intervals=()):
+    if not start or not end:
+        return [""]*len(weeks)
+    if end<start:
+        raise ValueError("Конец этапа ранее начала")
+    if pause_intervals:
+        # Pause intervals are [start, resume_date), never invent a future
+        # resume for active pauses (active intervals end at today).
+        return ["●" if any(p0<w+datetime.timedelta(days=7) and p1>w
+                           for p0,p1 in pause_intervals) else ""
+                for w in weeks]
+    return ["■" if w<=end and w+datetime.timedelta(days=6)>=start else ""
+            for w in weeks]
+
+def _projection(stage, weeks, pause_intervals):
+    def at(k):
+        return stage.get(k) or ""
+    start,end=(_date(at(k)) for k in ("План: старт","План: завершение"))
+    actual_start,actual_end=(_date(at(k)) for k in ("Факт: старт","Факт: завершение"))
+    pred_start,pred_end=(_date(at(k)) for k in ("Прогноз: старт","Прогноз: конец"))
+    paused=at("Паузы, раб. дни")
+    if paused and not re.fullmatch(r"\d+",paused):
+        raise ValueError("Некорректное количество рабочих дней паузы")
+    return {
+        "start":at("План: старт"),"end":at("План: завершение"),
+        "actual_start":at("Факт: старт"),"actual_end":at("Факт: завершение"),
+        "stage_status":at("Статус этапа"),"advance":at("Аванс"),"act":at("Акт"),
+        "pred_start":at("Прогноз: старт"),"pred_end":at("Прогноз: конец"),
+        "paused":paused,
+        "plan_marks":_marks(weeks,start,end),
+        "pause_marks":_marks(weeks,start,end,pause_intervals) if pause_intervals else [""]*14
+    }
+
+def sync():
+    """Idempotent refresh. Never touches project dates or signed documents."""
+    with _LOCK:
+        _guard()
+        client=sheets._gc()
+        project=client.open_by_key(TEST)
+        pult=client.open_by_key(PULT)
+        stages=_stage_rows(project.worksheet("02 Этапы"))
+        pauses=_pauses(project.worksheet("Паузы | ТЕСТ"))
+        gantt=pult.worksheet("Гант | ТЕСТ")
+        dashboard=pult.worksheet("Гант | Дашборд")
+        weeks=_weeks(gantt)
+        source_rows=gantt.get("A10:AE12")
+        if len(source_rows)!=3:
+            raise ValueError("Нет трёх строк ЖК ОСТРОВ в тестовом Ганте")
+        for stage, r in enumerate(source_rows,1):
+            if len(r)<3 or r[0]!=PROJECT or r[1]!=str(stage) or r[2]!=stages[stage]["Этап"]:
+                raise ValueError("Состав или порядок этапов Ганта изменён; запись запрещена")
+        # Dashboard pause presentation: rows 34/38/42 (C:P) are the only
+        # authored cells; plan/prognosis/fact remain live formulas.
+        expected_rows=[]
+        for i in (1,2,3):
+            s=_projection(stages[i],weeks,pauses[i])
+            src=list(source_rows[i-1])+[""]*31
+            proposed=[s["start"],s["end"],s["actual_start"],s["actual_end"],
+                      s["stage_status"],src[8],s["advance"],s["act"]]
+            changes=[(f"D{9+i}:K{9+i}",proposed)]
+            # Keep source columns N:AA and AB:AD coherent with stage data.
+            dates=[s["pred_start"],s["pred_end"],s["paused"]]
+            proposed_marks=s["plan_marks"]
+            proposed_status=("Период задан" if s["start"] and s["end"] else
+                             "Нет плановых дат")
+            blocks={
+                f"D{9+i}:K{9+i}":proposed,
+                f"L{9+i}":[proposed_status],
+                f"N{9+i}:AA{9+i}":proposed_marks,
+                f"AB{9+i}:AD{9+i}":dates
+            }
+            now_display={
+                f"D{9+i}:K{9+i}":src[3:11],
+                f"L{9+i}":src[11:12],
+                f"N{9+i}:AA{9+i}":src[13:27],
+                f"AB{9+i}:AD{9+i}":src[27:30]
+            }
+            for key,expected in blocks.items():
+                current=now_display[key]
+                if [str(x) for x in current]!=[str(x) for x in expected]:
+                    expected_rows.append((gantt,key,expected))
+            # Pause bar is a union of all confirmed pause intervals and doesn't
+            # depend on a single hidden helper interval.
+            pause_row=30+4*i
+            existing=(dashboard.row_values(pause_row)+[""]*16)[2:16]
+            if existing!=s["pause_marks"]:
+                expected_rows.append((dashboard,f"C{pause_row}:P{pause_row}",s["pause_marks"]))
+        if not expected_rows:
+            return {"changed":False,"writes":0}
+        # Preflight complete: only now write, per worksheet in batch.
+        for ws in (gantt,dashboard):
+            ranges=[{"range":address,"values":[values]} for dest,address,values in expected_rows if dest is ws]
+            if ranges:
+                ws.batch_update(ranges,value_input_option="USER_ENTERED")
+        # Do not silently hide partial failures. Next scheduled run is
+        # idempotent and can reconcile projection after source remains intact.
+        for ws,address,values in expected_rows:
+            got=ws.get(address)
+            actual=(got[0] if got else [])+[""]*len(values)
+            if actual[:len(values)]!=values:
+                raise RuntimeError(f"Синхронизация не подтверждена: {ws.title} {address}")
+        return {"changed":True,"writes":len(expected_rows)}
