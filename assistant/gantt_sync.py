@@ -107,19 +107,15 @@ def _weeks(ws):
 
 def _marks(weeks, start, end, pause_intervals=()):
     if pause_intervals:
-        # Draw even if the stage has no initial schedule; don't invent a date.
-        # The interval is a real, individually approved pause record.
-        pass
-    elif not start or not end:
-        return [""]*len(weeks)
-    elif end<start:
-        raise ValueError("Конец этапа ранее начала")
-    if pause_intervals:
         # Pause intervals are [start, resume_date), never invent a future
         # resume for active pauses (active intervals end at today).
         return ["●" if any(p0<w+datetime.timedelta(days=7) and p1>w
                            for p0,p1 in pause_intervals) else ""
                 for w in weeks]
+    if not start or not end:
+        return [""]*len(weeks)
+    if end<start:
+        raise ValueError("Конец этапа ранее начала")
     return ["■" if w<=end and w+datetime.timedelta(days=6)>=start else ""
             for w in weeks]
 
@@ -165,7 +161,7 @@ def sync():
         expected_rows=[]
         for i in (1,2,3):
             s=_projection(stages[i],weeks,pauses[i])
-            src=list(source_rows[i-1])+[""]*31
+            src=(list(source_rows[i-1])+[""]*31)[:31]
             proposed=[s["start"],s["end"],s["actual_start"],s["actual_end"],
                       s["stage_status"],src[8],s["advance"],s["act"]]
             # Keep source columns N:AA and AB:AD coherent with stage data.
@@ -174,13 +170,15 @@ def sync():
             proposed_status=("Период задан" if s["start"] and s["end"] else
                              "Нет плановых дат")
             blocks={
-                f"D{9+i}:K{9+i}":proposed,
+                f"D{9+i}:H{9+i}":proposed[:5],
+                f"J{9+i}:K{9+i}":proposed[6:8],
                 f"L{9+i}":[proposed_status],
                 f"N{9+i}:AA{9+i}":proposed_marks,
                 f"AB{9+i}:AD{9+i}":dates
             }
             now_display={
-                f"D{9+i}:K{9+i}":src[3:11],
+                f"D{9+i}:H{9+i}":src[3:8],
+                f"J{9+i}:K{9+i}":src[9:11],
                 f"L{9+i}":src[11:12],
                 f"N{9+i}:AA{9+i}":src[13:27],
                 f"AB{9+i}:AD{9+i}":src[27:30]
@@ -197,7 +195,9 @@ def sync():
                 expected_rows.append((dashboard,f"C{pause_row}:P{pause_row}",s["pause_marks"]))
         if not expected_rows:
             return {"changed":False,"writes":0}
-        # Preflight complete: only now write, per worksheet in batch.
+        # Preflight complete: only now write, per worksheet in batch. All
+        # authored cells already have centered, wrapped formatting.
+
         for ws in (gantt,dashboard):
             ranges=[{"range":address,"values":[values]} for dest,address,values in expected_rows if dest is ws]
             if ranges:
@@ -205,7 +205,7 @@ def sync():
         # Do not silently hide partial failures. Next scheduled run is
         # idempotent and can reconcile projection after source remains intact.
         for ws,address,values in expected_rows:
-            got=ws.get(address)
+            got=ws.get(address, value_render_option="FORMATTED_VALUE")
             actual=(got[0] if got else [])+[""]*len(values)
             if [str(x) for x in actual[:len(values)]]!=[str(x) for x in values]:
                 raise RuntimeError(f"Синхронизация не подтверждена: {ws.title} {address}")
