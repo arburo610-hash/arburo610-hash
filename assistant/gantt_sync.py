@@ -26,7 +26,7 @@ def _date(value):
         return value
     if isinstance(value, (int, float)):
         return ORIGIN + datetime.timedelta(days=int(value))
-    if not value:
+    if not value or str(value).strip() in {"На паузе", "Вне календаря"}:
         return None
     try:
         return datetime.datetime.strptime(str(value).strip(), FMT).date()
