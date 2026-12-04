@@ -8,6 +8,7 @@ Design principles:
 """
 import os
 import datetime
+import re
 from zoneinfo import ZoneInfo
 from typing import Literal
 from pydantic import BaseModel, Field
@@ -162,14 +163,48 @@ def _quote_matches(quote, source):
 
 
 def completion_evidence(quote, source):
+    """Require a literal, affirmative, completed action in its source context."""
     if not _quote_matches(quote, source):
         return False
-    q = quote.casefold().strip()
-    if any(x in q for x in ("этап заверш", "этап закры", "этап выполн", "этап условно")):
+    q = quote.casefold().strip().replace("ё", "е")
+    source = source.casefold().replace("ё", "е")
+    # Inspect the sentence containing each literal occurrence as well as the
+    # quote. An extracted fragment must not hide a preceding negation or plan.
+    # A separate sentence can describe a future action without invalidating
+    # an explicitly completed action in this sentence.
+    negative = (
+        r"\b(?:не|нет|почти|частично|пока|планирую|планируем|планируется|"
+        r"предстоит|намерен\w*|собираюсь|собираемся|необходимо|нужно|надо|"
+        r"буду|будем|будет|будут|хочу|хотим|осталось|остается|"
+        r"попробую|если|когда|после получения)\b"
+    )
+    generic_stage = r"\bэтап\w*[\s:№]+(?:[\w]+[\s:№]+){0,3}(?:заверш\w*|закры\w*|выполн\w*|готов\w*)"
+    # Explicit past/perfective or short passive participle forms. Do not
+    # accept infinitives, future tense, generic "готово", or mere initiation.
+    completed = (
+        r"\b(?:переда[лн]|отправи[лн]|разработа[лн]|закончи[лн]|"
+        r"выполни[лн]|сдела[лн]|созда[лн]|подготови[лн]|"
+        r"систематизирова[лн]|структурирова[лн]|"
+        r"внес(?:л)?|собра[лн]|получи[лн]|согласова[лн]|утверди[лн]|"
+        r"заверши[лн]|разложи[лн]|заполни[лн]|прове[лд]|"
+        r"провери[лн]|загрузи[лн]|оформи[лн]|выда[лн])(?:а|о|и|ы|ен|ена|ено|ены)?\b"
+        r"|\b(?:отправлен|выполнен|подготовлен|получен|утвержден|"
+        r"завершен|разложен|проверен|загружен|оформлен|проведен|"
+        r"заполнен|внесен)(?:а|о|ы)?\b"
+    )
+    if re.search(negative, q) or re.search(generic_stage, q):
         return False
-    if any(x in q for x in ("не выполн", "не готов", "не заверш", "не отправ", "не переда", "планирую", "предстоит", "нужно будет", "необходимо", "после получения")):
+    if not re.search(completed, q):
         return False
-    return any(x in q for x in ("передал", "отправил", "разработал", "закончил", "выполнил", "сделал", "создал", "подготовил", "систематизировал", "внесл", "собрал", "получил", "согласовал", "утвердил", "готова", "готово", "завершил", "разложил", "приступил"))
+    for hit in re.finditer(re.escape(q), source):
+        left = max(source.rfind(".", 0, hit.start()), source.rfind("!", 0, hit.start()),
+                   source.rfind("?", 0, hit.start()), source.rfind("\n", 0, hit.start())) + 1
+        stops = [source.find(c, hit.end()) for c in ".!?\n"]
+        right = min((i for i in stops if i >= 0), default=len(source))
+        sentence = source[left:right]
+        if not re.search(negative, sentence) and not re.search(generic_stage, sentence):
+            return True
+    return False
 
 
 def grounded_dependency(value, quote, source):
