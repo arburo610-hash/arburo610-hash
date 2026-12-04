@@ -49,17 +49,38 @@ def _parse_due_window(value):
     return None
 
 
+BRIEF_VERSION = "БРИФ v3 | Проверенный снимок"
+
+
 def is_brief_request(text):
-    """Recognize explicit all-project management briefs, not project updates."""
+    """Recognize read-only management summaries, including speech variants."""
     q = re.sub(r"[^\w\s]", " ", str(text or "").casefold().replace("ё", "е"))
     q = " ".join(q.split())
-    if not q or re.search(r"\b(запиши|обнови|измени|зафиксируй|создай|закрой|добавь|отправь|напомни|перенеси)\b", q):
+    if not q:
         return False
-    if re.fullmatch(r"(?:дай |покажи |подготовь )?(?:утреннюю |управленческую )?сводку", q) or q in {"сводка", "бриф", "утренний бриф", "управленческий отчет"}:
+    # Explicit project-update instructions must keep their original route.
+    if re.match(r"^(?:пожалуйста\s+)?(?:запиши|обнови|измени|зафиксируй|создай|закрой|добавь|отправь|напомни|перенеси)\b", q):
+        return False
+    if re.search(r"\b(?:отчет|отчета|отчету|отчетом)\s+(?:заказчику|клиенту|для заказчика|для клиента)\b", q):
+        return False
+    if re.fullmatch(r"(?:(?:дай|покажи|подготовь|сделай|составь)\s+)?(?:(?:утреннюю|управленческую|актуальную|краткую)\s+)*(?:сводку|сводка|бриф)", q):
         return True
-    scope = re.search(r"\b(?:по всем|все мои|всем моим|по активным|по текущим|по проектам|по моим проектам)\b", q)
-    report = re.search(r"\b(?:сводк\w*|бриф\w*|управленческ\w*\s+отчет\w*|отчет\w*)\b", q)
-    return bool(scope and report)
+    if q in {"утренний бриф", "управленческий отчет", "brief", "svodka"}:
+        return True
+    management = bool(re.search(r"\bуправленческ\w*\s+(?:отч[ео]т\w*|сводк\w*|бриф\w*)", q))
+    scope = bool(re.search(r"\b(?:всем|всех|все|активн\w*|текущ\w*|моим|моих|моими|кажд\w*)\b(?:\s+\w+){0,5}\s+проект\w*\b|\bпо проектам\b", q))
+    report = bool(re.search(r"\b(?:сводк\w*|бриф\w*|отч[ео]т\w*|состояни\w*|статус\w*|итог\w*)\b", q))
+    question = bool(re.search(r"\b(?:что|как|какие|расскажи|покажи|скажи|сделай|подготовь|составь)\b", q))
+    # A specific-project brief remains a normal project question.
+    return (scope and (management or report or question)) or (
+        management and not re.search(r"\b(?:по|для)\s+(?:жк|проекту)\b", q)
+        and not re.search(r"\b(?:мод|остров|гранат\w*|талисман|ривер)\b", q))
+
+
+def mark_verified_brief(answer, snapshot):
+    """Attach the verified route marker independently of model output."""
+    mode = "ТЕСТОВЫЙ" if snapshot.get("тестовый_бриф") else "РАБОЧИЙ"
+    return f"{BRIEF_VERSION} | {mode}\n{answer}"
 
 
 def _stage_number(value):

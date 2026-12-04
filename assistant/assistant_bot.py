@@ -372,8 +372,9 @@ async def reply(update: Update, context: ContextTypes.DEFAULT_TYPE, user_text: s
         await update.message.reply_text(f"Доступ закрыт. Ваш Telegram ID: {update.effective_user.id}")
         return
     if brief_snapshot.is_brief_request(user_text):
-        await brief(update, context)
+        await brief(update, context, route="dialog")
         return
+    log.info("management_route=general_dialog")
     await context.bot.send_chat_action(update.effective_chat.id, "typing")
     history = context.chat_data.setdefault("history", [])
     try:
@@ -441,7 +442,7 @@ def compile_verified_brief():
     snapshot = brief_snapshot.gather()
     request = brief_snapshot.prompt(snapshot)
     # No LLM tool calls: only the preflighted, source-backed snapshot.
-    return gpt_backend.ask(
+    answer = gpt_backend.ask(
         [], request,
         "Ты — рабочий ассистент дизайнера. Пересказывай только предоставленные "
         "данные снимка. Различай задачи, решения, вопросы, изменения, ожидания. "
@@ -449,11 +450,13 @@ def compile_verified_brief():
         "Ничего не создавай и не меняй.",
         [], lambda *_: None, max_rounds=1
     )
+    return brief_snapshot.mark_verified_brief(answer, snapshot)
 
 
-async def brief(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def brief(update: Update, context: ContextTypes.DEFAULT_TYPE, route="command"):
     if not allowed(update):
         return
+    log.info("management_route=verified_brief source=%s version=v3", route)
     await update.message.reply_text(
         "Сверяю текущие этапы, задачи и ожидания. Бриф формируется только по данным таблиц."
     )
@@ -485,7 +488,7 @@ async def text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("📝 Записала в выезд")
         return
     if allowed(update) and brief_snapshot.is_brief_request(update.message.text):
-        await brief(update, context)
+        await brief(update, context, route="text")
         return
     if allowed(update) and recent_photo_ids(context):
         await context.bot.send_chat_action(update.effective_chat.id, "typing")
@@ -1323,8 +1326,9 @@ async def inbox_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         if brief_snapshot.is_brief_request(transcript):
             await msg.reply_text(f"🎙 {transcript[:1000]}")
-            await brief(update, context)
+            await brief(update, context, route="voice")
             return
+        log.info("management_route=voice_other")
         # голосовое вдогонку к фото — подпись к ним; иначе понимаем его так же, как текст
         if await attach_comment(update, context, transcript, voice_path=path):
             return

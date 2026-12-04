@@ -76,6 +76,20 @@ class BriefSnapshotTests(unittest.TestCase):
                        "Отправь отчёт по всем проектам", "Фото обоев"):
             self.assertFalse(brief_snapshot.is_brief_request(phrase), phrase)
 
+    def test_spoken_brief_variants_and_marker(self):
+        for phrase in ("Подготовь управленческий отчёт",
+                       "Сделай отчёт по моим текущим проектам",
+                       "Расскажи как обстоят дела во всех проектах",
+                       "Расскажи что мне делать дальше по каждому проекту",
+                       "Составь актуальную сводку",
+                       "Подготовь отчет по всем активным проектам и скажи что мне нужно сделать"):
+            self.assertTrue(brief_snapshot.is_brief_request(phrase), phrase)
+        for phrase in ("Обнови статус всех проектов", "Подготовь отчёт заказчику по всем проектам",
+                       "Сделай отчёт по ЖК МОД", "Управленческий отчёт по ЖК ОСТРОВ"):
+            self.assertFalse(brief_snapshot.is_brief_request(phrase), phrase)
+        self.assertEqual(brief_snapshot.mark_verified_brief("Ответ", {"тестовый_бриф": True}),
+                         "БРИФ v3 | Проверенный снимок | ТЕСТОВЫЙ\nОтвет")
+
     def test_stage_number_inflections(self):
         for label in ("Этап 1", "Подготовка к этапу 1", "Подготовка этапа 1",
                       "Работа над этапом 1", "1. Планировка"):
