@@ -70,6 +70,55 @@ class GanttSyncTests(unittest.TestCase):
         self.assertEqual(len(d[1]), 1)
         self.assertEqual(d[2], [])
 
+    def test_last_update_uses_confirmed_journal_not_poll_time(self):
+        ws = MagicMock()
+        ws.get_all_values.return_value = [
+            ["Дата", "Тип", "Источник"],
+            ["04.12.2026", "Изменение", "Подтверждённое сообщение в тестовом Telegram"],
+            ["05.12.2026", "Изменение", "Подтверждённое сообщение в тестовом Telegram"],
+            ["06.12.2026", "Заметка", "Подтверждённое сообщение в тестовом Telegram"],
+            ["07.12.2026", "Изменение", "Неподтверждённый черновик"]
+        ]
+        self.assertEqual(mod._last_confirmed_report_date(ws), datetime.date(2026, 12, 5))
+        ws.get_all_values.return_value = ws.get_all_values.return_value[:1]
+        self.assertIsNone(mod._last_confirmed_report_date(ws))
+
+    def test_summary_repairs_stale_date_without_rewriting_counts(self):
+        client, book, panel, journal, ws = [MagicMock() for _ in range(5)]
+        client.open_by_key.side_effect = lambda key: book if key == mod.TEST else MagicMock(worksheet=lambda name: ws)
+        book.worksheet.side_effect = lambda name: panel if name == "00 Панель" else journal
+        panel.get.return_value = [
+            ["Проект", mod.PROJECT, "", "Активные задачи", "3"],
+            ["Статус проекта", "Ожидаем подписания", "", "В ожидании", "0"],
+            ["Текущий этап", "Этап 1", "", "Блокирующие вопросы", "0"],
+            ["План завершения этапа", "24.11.2026", "", "Актуальные решения", "1"]
+        ]
+        journal.get_all_values.return_value = [
+            ["Дата", "Тип", "Источник"],
+            ["05.12.2026", "Изменение", "Подтверждённое сообщение в тестовом Telegram"]
+        ]
+        headers = ["Проект","Статус","Текущий этап / период","Ближайший срок",
+                   "Активные задачи","В ожидании","Блокеры","Актуальные решения",
+                   "Таблица управления","В общем брифе","Последнее обновление"]
+        row = [mod.PROJECT, "Ожидаем подписания", "Этап 1", "24.11.2026",
+               "3", "0", "0", "1", mod.TEST, "Да", "04.11.2026"]
+        def read(address, **kwargs):
+            if address == "A1:K30": return [headers, row]
+            if address == "B2:K2": return [row[1:]]
+            if address == "A2:K2": return [row]
+            if address == "K2": return [["05.12.2026"]]
+            raise AssertionError(address)
+        ws.get.side_effect = read
+        with patch.object(mod, "_guard"), patch.object(mod.sheets, "_gc", return_value=client, create=True), \
+             patch.object(mod.sheets, "_test_override_id", return_value=mod.TEST, create=True), \
+             patch.object(mod.sheets, "_cache", {}, create=True):
+            self.assertTrue(mod.sync_summary()["changed"])
+            ws.batch_update.assert_called_once_with([{"range": "K2", "values": [["05.12.2026"]]}], raw=True)
+            row[10] = "05.12.2026"
+            ws.batch_update.reset_mock()
+            self.assertFalse(mod.sync_summary()["changed"])
+            ws.batch_update.assert_not_called()
+
     def test_test_only_pult_guard(self):
         with patch.dict(mod.os.environ, {"TEST_PULT_SPREADSHEET_ID": "wrong"}, clear=True):
             with self.assertRaises(PermissionError):

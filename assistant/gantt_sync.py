@@ -215,9 +215,29 @@ def sync():
         sheets._cache.clear()
         return {"changed":True,"writes":len(expected_rows)}
 
+def _last_confirmed_report_date(ws):
+    """Use only dated, confirmed test Telegram change records, not poll time."""
+    rows = ws.get_all_values()
+    required = ("Дата", "Тип", "Источник")
+    if not rows or not all(h in rows[0] for h in required):
+        raise ValueError("Изменены заголовки журнала проекта")
+    columns = [rows[0].index(h) for h in required]
+    dates = []
+    for row in rows[1:]:
+        if len(row) <= max(columns):
+            continue
+        date, kind, source = (row[i].strip() for i in columns)
+        if kind != "Изменение" or source != "Подтверждённое сообщение в тестовом Telegram":
+            continue
+        if not date:
+            raise ValueError("В подтверждённой записи журнала отсутствует дата")
+        dates.append(_date(date))
+    return max(dates) if dates else None
+
+
 def sync_summary():
-    """Mirror only formula-backed Ostrov summary into the pinned test Pult.
-    No project facts are authored here; no LLM, dates or document decisions.
+    """Mirror formula-backed Ostrov summary and confirmed journal date.
+    No authored project facts, LLM decisions, or timestamp on mere polling.
     """
     with _LOCK:
         _guard()
@@ -225,8 +245,10 @@ def sync_summary():
         if sheets._test_override_id(record) != TEST:
             raise PermissionError("Не совпадает тестовая привязка ОСТРОВА")
         client = sheets._gc()
-        panel = client.open_by_key(TEST).worksheet("00 Панель")
+        book = client.open_by_key(TEST)
+        panel = book.worksheet("00 Панель")
         values = panel.get("A3:E6", value_render_option="FORMATTED_VALUE")
+        confirmed_date = _last_confirmed_report_date(book.worksheet("01 Журнал проекта"))
         if len(values) != 4:
             raise ValueError("Неполная панель ОСТРОВА")
         expected_labels = [
@@ -246,32 +268,46 @@ def sync_summary():
         if any(not re.fullmatch(r"\d+", str(v)) for v in counts):
             raise ValueError("Некорректные счётчики панели")
         ws = client.open_by_key(PULT).worksheet("Проекты")
-        rows = ws.get("A1:I30", value_render_option="FORMATTED_VALUE")
+        rows = ws.get("A1:K30", value_render_option="FORMATTED_VALUE")
         headers = ["Проект","Статус","Текущий этап / период","Ближайший срок",
-                   "Активные задачи","В ожидании","Блокеры","Актуальные решения","Таблица управления"]
+                   "Активные задачи","В ожидании","Блокеры","Актуальные решения","Таблица управления",
+                   "В общем брифе","Последнее обновление"]
         if not rows or rows[0] != headers:
             raise ValueError("Изменены заголовки тестового Пульта")
         matches = [(i, row) for i, row in enumerate(rows[1:], 2) if row and row[0] == PROJECT]
         if len(matches) != 1:
             raise ValueError("Нужна единственная строка ОСТРОВА")
         number, row = matches[0]
-        if len(row) != 9 or sheets._spreadsheet_id(row[8]) != TEST:
+        if len(row) < 9 or sheets._spreadsheet_id(row[8]) != TEST:
             raise PermissionError("Строка Пульта не связана с тестовой копией")
         address = f"B{number}:H{number}"
-        entered = ws.get(address, value_render_option="FORMULA")
-        if any(str(v).startswith("=") for v in (entered[0] if entered else [])):
-            raise ValueError("В Пульте появились формулы; перезапись запрещена")
+        date_address = f"K{number}"
+        entered = ws.get(f"B{number}:K{number}", value_render_option="FORMULA")
+        raw = (entered[0] if entered else []) + [""] * 10
         # D displays the source's date summary, including missing actual dates.
         desired = [values[1][1], values[2][1], values[3][1]] + [int(v) for v in counts]
-        if [str(v) for v in row[1:8]] == [str(v) for v in desired]:
+        summary_changed = [str(v) for v in row[1:8]] != [str(v) for v in desired]
+        existing_date = _date(row[10]) if len(row) > 10 and row[10] else None
+        date_changed = bool(confirmed_date and (existing_date is None or confirmed_date > existing_date))
+        if not summary_changed and not date_changed:
             return {"changed": False}
-        # Check the row again before replacing the derived fields.
-        if ws.get(f"A{number}:I{number}", value_render_option="FORMATTED_VALUE") != [row]:
+        if summary_changed and any(str(v).startswith("=") for v in raw[:7]):
+            raise ValueError("В Пульте появились формулы; перезапись запрещена")
+        if date_changed and str(raw[9]).startswith("="):
+            raise ValueError("Дата Пульта вычисляется формулой; перезапись запрещена")
+        if ws.get(f"A{number}:K{number}", value_render_option="FORMATTED_VALUE") != [row]:
             raise RuntimeError("Строка Пульта изменилась; повторить сверку")
-        ws.update([desired], range_name=address, raw=True)
-        actual = ws.get(address, value_render_option="FORMATTED_VALUE")
-        if not actual or [str(v) for v in actual[0]] != [str(v) for v in desired]:
-            raise RuntimeError("Синхронизация сводки не подтверждена")
+        # Only the derived fields are written; never replace the link or brief flag.
+        changes = []
+        if summary_changed:
+            changes.append({"range": address, "values": [desired]})
+        if date_changed:
+            changes.append({"range": date_address, "values": [[confirmed_date.strftime(FMT)]]})
+        ws.batch_update(changes, raw=True)
+        for change in changes:
+            actual = ws.get(change["range"], value_render_option="FORMATTED_VALUE")
+            if not actual or [str(v) for v in actual[0]] != [str(v) for v in change["values"][0]]:
+                raise RuntimeError("Синхронизация сводки не подтверждена")
         sheets._cache.clear()
         return {"changed": True}
 
