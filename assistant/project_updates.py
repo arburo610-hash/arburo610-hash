@@ -21,6 +21,7 @@ class Patch(BaseModel):
     expected: str = Field(description="Existing value exactly as read, or blank")
     value: str = Field(description="Proposed new value. Never invent dates or signed acts")
     reason: str = Field(description="Why this field should change")
+    evidence: str = Field(default="", description="Verbatim quote from the new report supporting this exact change; required for completing tasks and changing dependencies")
 
 class NewTask(BaseModel):
     title: str = Field(description="Clear, concrete action; no invented commitments")
@@ -28,6 +29,7 @@ class NewTask(BaseModel):
     responsible: Literal["Я", "Клиент", "Визуализатор", "Чертёжник"] = "Я"
     priority: Literal["Высокий", "Средний", "Низкий"] = "Средний"
     dependency: str = ""
+    dependency_evidence: str = Field(default="", description="Verbatim quote from the new report that connects the prerequisite to this action")
     next_step: str = ""
     reason: str = ""
 
@@ -44,6 +46,7 @@ ALLOWED_FIELDS = {
     "этапы": {"Блокер / примечание", "Следующий шаг", "Статус выполнения работ", "Статус документооборота"},
     "задачи": {"Статус", "Следующий шаг", "Зависит от / ожидаем"},
 }
+TASK_STATUSES = {"Не начата", "В работе", "Ожидание", "Готово", "Отменена"}
 WORK_STATUSES = {"Не начат", "В работе", "Работы выполнены"}
 DOCUMENT_STATUSES = {
     "Не подготовлен", "Документы готовятся", "Документы подготовлены",
@@ -111,6 +114,8 @@ def inspect_new_task(project_name, task: NewTask, snapshot=None):
         raise ValueError("Задача с таким названием уже существует")
     if len(task.title) > 180:
         raise ValueError("Название задачи слишком длинное")
+    if any(x.lstrip().startswith("=") for x in (task.title, task.dependency, task.next_step, task.reason)):
+        raise ValueError("Формулы в новых задачах запрещены")
     if task.reason and not task.reason.strip():
         raise ValueError("Не указано основание задачи")
 
@@ -118,6 +123,8 @@ def inspect_new_task(project_name, task: NewTask, snapshot=None):
 def inspect_patch(project_name, patch: Patch, snapshot=None):
     if patch.column not in ALLOWED_FIELDS[patch.section]:
         raise ValueError(f"Запрещено изменять поле {patch.section}: {patch.column}")
+    if patch.section == "задачи" and patch.column == "Статус" and patch.value not in TASK_STATUSES:
+        raise ValueError("Недопустимый статус задачи")
     if patch.section == "этапы":
         if patch.column == "Статус выполнения работ" and patch.value not in WORK_STATUSES:
             raise ValueError("Недопустимый производственный статус")
@@ -150,6 +157,27 @@ def inspect_patch(project_name, patch: Patch, snapshot=None):
     return ws, index + 1, column + 1
 
 
+def _quote_matches(quote, source):
+    return bool(quote and quote.strip() and quote.strip().casefold() in source.casefold())
+
+
+def completion_evidence(quote, source):
+    if not _quote_matches(quote, source):
+        return False
+    q = quote.casefold().strip()
+    if any(x in q for x in ("этап заверш", "этап закры", "этап выполн", "этап условно")):
+        return False
+    if any(x in q for x in ("не выполн", "не готов", "не заверш", "не отправ", "не переда", "планирую", "предстоит", "нужно будет", "необходимо", "после получения")):
+        return False
+    return any(x in q for x in ("передал", "отправил", "разработал", "закончил", "выполнил", "сделал", "создал", "подготовил", "систематизировал", "внесл", "собрал", "получил", "согласовал", "утвердил", "готова", "готово", "завершил", "разложил", "приступил"))
+
+
+def grounded_dependency(value, quote, source):
+    return (_quote_matches(quote, source)
+            and _quote_matches(value, quote)
+            and any(p in quote.casefold() for p in ("после ", "только после", "при условии", "зависит от", "когда ", "сначала ", "ожидаю", "жду ", "ожидаем")))
+
+
 def prepare(proposal: Proposal, source_message: str = ""):
     """Keep independently safe edits; turn forbidden/conflicting edits into review items.
 
@@ -165,17 +193,14 @@ def prepare(proposal: Proposal, source_message: str = ""):
             rejected.append(f"{patch.section} #{patch.record_id}: повторная правка «{patch.column}» — проверить вручную")
             continue
         duplicate.add(key)
-        # A general report that a stage is finished does NOT prove every task in
-        # that stage is complete. For the pilot require a precise task ID before
-        # proposing a transition to a final task status.
-        if (patch.section == "задачи" and patch.column == "Статус"
-                and patch.value.strip().casefold() in {"готово", "выполнено", "закрыто", "закрыта"}
-                and patch.record_id.casefold() not in source_message.casefold()):
-            rejected.append(
-                f"задачи #{patch.record_id}: закрытие требует отдельного прямого "
-                "подтверждения именно этой задачи; завершение этапа само по себе недостаточно"
-            )
-            continue
+        if patch.section == "задачи" and patch.column == "Статус" and patch.value == "Готово":
+            if not completion_evidence(patch.evidence, source_message):
+                rejected.append(f"Задача #{patch.record_id}: нет дословного основания выполнения конкретной задачи")
+                continue
+        if patch.section == "задачи" and patch.column == "Зависит от / ожидаем":
+            if not grounded_dependency(patch.value, patch.evidence, source_message):
+                rejected.append(f"Задача #{patch.record_id}: новая зависимость не подтверждена текстом")
+                continue
         if patch.column not in ALLOWED_FIELDS[patch.section]:
             rejected.append(
                 f"{patch.section} #{patch.record_id}: изменение «{patch.column}» "
@@ -200,19 +225,9 @@ def prepare(proposal: Proposal, source_message: str = ""):
         if not title or title in existing or title in seen:
             rejected.append(f"Новая задача «{task.title}»: пустое имя или дублирование; запись пропущена")
             continue
-        # Dependencies are consequential and must not be silently inferred
-        # from the title of an unrelated task or the stage's history.
-        # A natural-language explicit prerequisite is acceptable: no need
-        # for the designer to know internal task IDs.
-        if task.dependency and not any(
-            phrase in source_message.casefold()
-            for phrase in ("зависит от", "после ", "только после", "при условии", "когда ", "сначала ")
-        ):
-            rejected.append(
-                f"Задача «{task.title}»: автоматически предложенная зависимость "
-                f"«{task.dependency}» не записывается без подтверждения"
-            )
-            task.dependency = ""
+        if task.dependency and not grounded_dependency(task.dependency, task.dependency_evidence, source_message):
+            rejected.append(f"Новая задача «{task.title}»: зависимость требует уточнения; создание отложено")
+            continue
         try:
             inspect_new_task(proposal.project, task, snapshot)
         except ValueError as exc:
@@ -230,8 +245,14 @@ def validate(proposal: Proposal):
         raise ValueError("Нет конкретных изменений для записи")
     snapshot = _snapshot(proposal.project)
     for patch in proposal.patches:
+        if patch.section == "задачи" and patch.column == "Статус" and patch.value == "Готово" and not completion_evidence(patch.evidence, proposal.source_message):
+            raise ValueError("Нет подтверждённого основания закрытия задачи")
+        if patch.section == "задачи" and patch.column == "Зависит от / ожидаем" and not grounded_dependency(patch.value, patch.evidence, proposal.source_message):
+            raise ValueError("Нет подтверждённого основания зависимости")
         inspect_patch(proposal.project, patch, snapshot)
     for task in proposal.new_tasks:
+        if task.dependency and not grounded_dependency(task.dependency, task.dependency_evidence, proposal.source_message):
+            raise ValueError("Нет подтверждённого основания зависимости новой задачи")
         inspect_new_task(proposal.project, task, snapshot)
     return True
 
