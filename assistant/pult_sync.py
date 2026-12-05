@@ -86,47 +86,10 @@ def _stage_rows():
 
 
 def draft():
-    _pilot_project()
-    stages = _stage_rows()
-    first, second = stages["1"], stages["2"]
-    if not first["Статус выполнения работ"]:
-        raise ValueError("Нужно сперва подтвердить фактический статус работ этапа 1")
-    if not second["Статус выполнения работ"]:
-        raise ValueError(
-            "Статус работ этапа 2 в тестовой таблице пока пуст. "
-            "Сначала зафиксируй его через /обновить МОД; иначе Пульт снова будет неточным."
-        )
-    if first["Статус выполнения работ"] != "Работы выполнены":
-        raise ValueError("Пилот рассчитан на этап 1 с подтверждённым выполнением работ")
-    if second["Статус выполнения работ"] != "В работе":
-        raise ValueError("Не подтверждена работа над вторым этапом")
-    signed = first["Акт"] == "Подписан"
-    status = "акт подписан" if signed else "акт не подписан"
-    value = f"Этап 2: эскизы в работе. Этап 1: работы выполнены, {status}."
-    ws = _test_pult()
-    _, _, actual = _row_for_project(ws)
-    if actual == value:
-        raise ValueError("Тестовый Пульт уже содержит актуальную сводку")
-    return PultProposal(
-        project=PROJECT_NAME, sheet_id=TEST_PULT_ID,
-        test_project_id=TEST_PROJECT_ID, expected=actual, value=value,
-    )
+    """Retired: use the deterministic contour-aware projection instead."""
+    raise PermissionError("Устаревший механизм отключён. Используй /синхр_пульт")
 
 
 def apply(proposal: PultProposal):
-    """Explicit opt-in and a compare-and-set style check before a single-cell write."""
-    if os.environ.get("PULT_SYNC_ENABLED", "false").lower() != "true":
-        raise PermissionError("Синхронизация Пульта пока отключена")
-    if proposal.sheet_id != TEST_PULT_ID or proposal.test_project_id != TEST_PROJECT_ID:
-        raise PermissionError("Предложение не относится к проверенным тестовым таблицам")
-    ws = _test_pult()
-    current = draft()  # Refresh stage facts and Pult value to detect stale approval.
-    if current.expected != proposal.expected or current.value != proposal.value:
-        raise ValueError("Данные изменились после подготовки предложения: создай новый черновик")
-    row, col, actual = _row_for_project(ws)
-    if actual != proposal.expected:
-        raise ValueError("Значение Пульта изменилось; перезапись запрещена")
-    ws.update_cell(row, col, proposal.value)
-    if (ws.cell(row, col).value or "") != proposal.value:
-        raise RuntimeError("Google Sheets не подтвердил обновление тестового Пульта")
-    return f"{PROJECT_NAME}: {PULT_COLUMN}"
+    """Old proposals must never write, even if called outside Telegram."""
+    raise PermissionError("Устаревший механизм отключён. Используй /синхр_пульт")

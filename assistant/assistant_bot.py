@@ -1674,6 +1674,8 @@ async def telegram_error_handler(update: object, context: ContextTypes.DEFAULT_T
 
 
 def main():
+    # Fail before polling or starting background workers if routing is invalid.
+    sheets._active_contour()
     token = os.environ["ASSISTANT_TELEGRAM_TOKEN"]
     app = Application.builder().token(token).build()
     app.add_error_handler(telegram_error_handler)
