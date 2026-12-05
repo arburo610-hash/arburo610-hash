@@ -631,7 +631,12 @@ async def prepare_project_report(update, context, project, facts):
             "о существенном изменении препятствия, условий или дальнейшего движения этапа. "
             "Для каждой завершённой задачи скопируй точную цитату именно из нового сообщения, "
             "не пересказывай её и не подменяй формулировкой задачи. "
-            "Для зависимости укажи дословный фрагмент условия в value или dependency, "
+            "Сначала сравни смысл с существующим значением. Не предлагай правки для уже "
+            "выполненных задач, если нет явного нового изменения, и не заменяй существующие "
+            "условия, ожидания или следующие шаги синонимами. Не дублируй их в новых задачах, "
+            "журнале или примечаниях. Если факты уже отражены, оставь patches и new_tasks пустыми; "
+            "не считай совпадение вопросом, требующим уточнения. "
+            "Для действительно новой зависимости укажи дословный фрагмент условия в value или dependency, "
             "а в evidence или dependency_evidence — дословную цитату, связывающую условие с действием. "
             "Если сказано после получения оплаты, не добавляй условие подписания акта. "
             "Не добавляй передачу чека в бухгалтерию, если об этом не сказано. "
@@ -664,7 +669,7 @@ async def prepare_project_report(update, context, project, facts):
             context.chat_data.pop("pending_project_update", None)
             await asyncio.to_thread(
                 update_state.save, request_key, "review", parsed.model_dump_json(),
-                "Недостаточно однозначных записей для изменения"
+                "Требуются уточнения" if parsed.unresolved else "Новых изменений нет; запись не требуется"
             )
     except asyncio.TimeoutError:
         await asyncio.to_thread(update_state.save, request_key, "failed", detail="Превышено время: " + phase)
@@ -692,6 +697,9 @@ async def prepare_project_report(update, context, project, facts):
     for task in parsed.new_tasks:
         lines.append(f"Новая задача: {task.title} ({task.stage}; {task.responsible}; "
                      f"приоритет {task.priority}; зависимость: {task.dependency or 'нет'}; следующий шаг: {task.next_step})")
+    if parsed.unchanged:
+        lines.append("Уже учтено, запись не требуется:")
+        lines.extend("• " + x[:230] for x in parsed.unchanged)
     if parsed.unresolved:
         lines.append("Требует уточнения или отдельного согласования:")
         lines.extend("• " + x[:230] for x in parsed.unresolved)

@@ -42,6 +42,7 @@ class Proposal(BaseModel):
     unresolved: list[str] = Field(default_factory=list)
     new_tasks: list[NewTask] = Field(default_factory=list, max_length=6)
     source_message: str = ""
+    unchanged: list[str] = Field(default_factory=list)
 
 ALLOWED_FIELDS = {
     "этапы": {"Блокер / примечание", "Следующий шаг", "Статус выполнения работ", "Статус документооборота"},
@@ -121,7 +122,7 @@ def inspect_new_task(project_name, task: NewTask, snapshot=None):
         raise ValueError("Не указано основание задачи")
 
 
-def inspect_patch(project_name, patch: Patch, snapshot=None):
+def inspect_patch(project_name, patch: Patch, snapshot=None, allow_unchanged=False):
     if patch.column not in ALLOWED_FIELDS[patch.section]:
         raise ValueError(f"Запрещено изменять поле {patch.section}: {patch.column}")
     if patch.section == "задачи" and patch.column == "Статус" and patch.value not in TASK_STATUSES:
@@ -153,7 +154,7 @@ def inspect_patch(project_name, patch: Patch, snapshot=None):
         raise ValueError(f"Запись {patch.record_id} изменилась: поле «{patch.column}» сейчас «{actual}»")
     if patch.value.lstrip().startswith("="):
         raise ValueError("Формулы в управленческих правках запрещены")
-    if not patch.value.strip() or patch.value == actual:
+    if not patch.value.strip() or (patch.value == actual and not allow_unchanged):
         raise ValueError("Новое значение пустое либо совпадает со старым")
     return ws, index + 1, column + 1
 
@@ -271,6 +272,33 @@ def grounded_dependency(value, quote, source):
             and any(p in quote.casefold() for p in ("после ", "только после", "при условии", "зависит от", "когда ", "сначала ", "ожидаю", "жду ", "ожидаем")))
 
 
+def advance_dependency_key(value):
+    """Recognize only unqualified stage-advance conditions in known forms.
+
+    Full-match grammars preserve any extra condition, negation, payer,
+    deadline or changed scope for review. Unknown wording is not equivalent.
+    """
+    s = re.sub(r"\s+", " ", (value or "").casefold().replace("ё", "е")).strip().rstrip(".")
+    stage = r"(?:этапа ([123])|([123]) этапа|(первого|второго|третьего) этапа)"
+    patterns = (
+        r"(?:ожидаем|ожидаю|ждем|жду) (?:оплаты|получения) аванса " + stage + r"(?: от заказчика)?",
+        r"(?:к разработке стилистической концепции приступлю )?после (?:получения|оплаты) аванса " + stage + r"(?: от заказчика)?",
+    )
+    for pattern in patterns:
+        match = re.fullmatch(pattern, s)
+        if match:
+            a, b, word = match.groups()
+            return a or b or {"первого": "1", "второго": "2", "третьего": "3"}[word]
+    return None
+
+
+def redundant_advance_dependency(patch):
+    if patch.section != "задачи" or patch.column != "Зависит от / ожидаем":
+        return False
+    old = advance_dependency_key(patch.expected)
+    return old is not None and old == advance_dependency_key(patch.value)
+
+
 def prepare(proposal: Proposal, source_message: str = ""):
     """Keep independently safe edits; turn forbidden/conflicting edits into review items.
 
@@ -279,6 +307,8 @@ def prepare(proposal: Proposal, source_message: str = ""):
     snapshot = _snapshot(proposal.project)
     accepted = []
     rejected = []
+    unchanged = []
+    proposal.unchanged = []
     duplicate = set()
     completion_quotes = []
     for patch in proposal.patches:
@@ -313,7 +343,11 @@ def prepare(proposal: Proposal, source_message: str = ""):
             )
             continue
         try:
-            inspect_patch(proposal.project, patch, snapshot)
+            # Read the actual cell even for no-ops; never trust expected alone.
+            inspect_patch(proposal.project, patch, snapshot, allow_unchanged=True)
+            if patch.value == patch.expected or redundant_advance_dependency(patch):
+                unchanged.append(f"{patch.section} #{patch.record_id}: «{patch.column}» уже актуально")
+                continue
             accepted.append(patch)
         except (ValueError, KeyError) as exc:
             rejected.append(
@@ -341,6 +375,9 @@ def prepare(proposal: Proposal, source_message: str = ""):
         unique_tasks.append(task)
     proposal.new_tasks = unique_tasks
     proposal.unresolved.extend(rejected)
+    proposal.unchanged = unchanged
+    if not accepted and not unique_tasks and not proposal.unresolved:
+        proposal.summary = "Новых изменений не обнаружено. Актуальные сведения сохраняются."
     return proposal
 
 
@@ -358,6 +395,8 @@ def validate(proposal: Proposal):
         if patch.section == "задачи" and patch.column == "Зависит от / ожидаем" and not grounded_dependency(patch.value, patch.evidence, proposal.source_message):
             raise ValueError("Нет подтверждённого основания зависимости")
         inspect_patch(proposal.project, patch, snapshot)
+        if redundant_advance_dependency(patch):
+            raise ValueError("Условие аванса уже зафиксировано; переформулировка не требуется")
     for task in proposal.new_tasks:
         if task.dependency and not grounded_dependency(task.dependency, task.dependency_evidence, proposal.source_message):
             raise ValueError("Нет подтверждённого основания зависимости новой задачи")
