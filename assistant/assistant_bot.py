@@ -30,7 +30,6 @@ import inbox
 import media
 import photo_server
 import project_updates
-import pult_sync
 import stage_plan
 import gantt_sync
 import pause_actions
@@ -1030,7 +1029,7 @@ async def gantt_sync_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def scheduled_gantt_sync(context: ContextTypes.DEFAULT_TYPE):
     """No LLM decisions; only verified test project data, with hard ID guards."""
-    for label, fn in (("Pult", gantt_sync.sync_summary), ("Gantt", gantt_sync.sync)):
+    for label, fn in (("Pult", gantt_sync.sync_summary), ("Pult MOD", gantt_sync.sync_mod_summary), ("Gantt", gantt_sync.sync)):
         try:
             result = await asyncio.to_thread(fn)
             if result["changed"]:
@@ -1040,128 +1039,30 @@ async def scheduled_gantt_sync(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def pult_sync_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Preview a safe, isolated summary — never update the real Pult."""
+    """Manual refresh of the same deterministic projection, not a second draft."""
     if not allowed(update):
         return
-    project = command_args(update)
-    if project.strip().casefold().replace("жк ", "") not in {"мод"}:
-        await update.message.reply_text("Пока синхронизация доступна только для тестовой копии ЖК МОД. Формат: /синхр_пульт МОД")
+    args = command_args(update).strip().upper()
+    targets = {"МОД": gantt_sync.sync_mod_summary, "ЖК МОД": gantt_sync.sync_mod_summary,
+               "ОСТРОВ": gantt_sync.sync_summary, "ЖК ОСТРОВ": gantt_sync.sync_summary}
+    if args not in targets:
+        await update.message.reply_text("Формат: /синхр_пульт МОД или /синхр_пульт ОСТРОВ")
         return
-    await update.message.reply_text("Проверяю этапы и тестовую копию Пульта. Пока ничего не записываю.")
-    key = f"{update.effective_chat.id}:{update.message.message_id}"
     try:
-        await asyncio.to_thread(update_state.start, update.effective_chat.id,
-                                update.message.message_id, "ЖК МОД", "Синхронизация тестового Пульта")
-        proposal = await asyncio.wait_for(asyncio.to_thread(pult_sync.draft), timeout=35)
-        await asyncio.to_thread(update_state.save, key, "ready", proposal.model_dump_json())
+        result = await asyncio.to_thread(targets[args])
+        await update.message.reply_text("Тестовый Пульт обновлён." if result["changed"] else "Тестовый Пульт уже актуален.")
     except Exception as exc:
-        log.exception("pilot Pult sync draft unavailable")
-        await asyncio.to_thread(update_state.save, key, "review", detail=str(exc))
-        await update.message.reply_text("Синхронизация пока не готова: " + str(exc)[:500] + ". Ничего не изменено.")
-        return
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("Подтвердить тестовый Пульт", callback_data=f"pult_apply:{update.message.message_id}"),
-        InlineKeyboardButton("Отменить", callback_data=f"pult_cancel:{update.message.message_id}")
-    ]])
-    await update.message.reply_text(
-        "Предложение для ТЕСТОВОГО Пульта, ЖК МОД. Только поле «Текущий этап / период»."
-        + "\\nБыло: " + proposal.expected
-        + "\\nБудет: " + proposal.value
-        + "\\nДругие проекты, сроки, счётчики и рабочий Пульт не меняются.",
-        reply_markup=keyboard
-    )
+        log.exception("Manual test Pult refresh failed")
+        await update.message.reply_text("Требуется проверка синхронизации: " + str(exc)[:350])
 
 
 async def pult_sync_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Retire old single-field proposals; do not allow stale writes."""
     query = update.callback_query
     await query.answer()
     if not allowed(update):
         return
-    try:
-        action, message_id = query.data.split(":", 1)
-        key = f"{update.effective_chat.id}:{int(message_id)}"
-    except (ValueError, AttributeError):
-        await query.edit_message_text("Некорректная кнопка синхронизации.")
-        return
-    saved = await asyncio.to_thread(update_state.get, key)
-    if not saved or saved["state"] != "ready" or saved["project"] != "ЖК МОД":
-        await query.edit_message_text("Предложение уже неактуально. Повторная запись запрещена.")
-        return
-    if action == "pult_cancel":
-        await asyncio.to_thread(update_state.save, key, "cancelled")
-        await query.edit_message_text("Отменено. Тестовый Пульт не изменён.")
-        return
-    if os.environ.get("PULT_SYNC_ENABLED", "false").lower() != "true":
-        await query.edit_message_text(
-            "Запись в тестовый Пульт пока выключена. Черновик сохранён, Пульт не изменён."
-        )
-        return
-    if not await asyncio.to_thread(update_state.claim_apply, key):
-        await query.edit_message_text("Этот запрос уже обрабатывается или применён.")
-        return
-    try:
-        proposal = pult_sync.PultProposal.model_validate_json(saved["proposal_json"])
-        result = await asyncio.to_thread(pult_sync.apply, proposal)
-        await asyncio.to_thread(update_state.save, key, "applied", detail=result)
-        await query.edit_message_text("Проверено: тестовый Пульт обновлён — " + result)
-    except Exception as exc:
-        log.exception("Pult sync failed; manual review required")
-        await asyncio.to_thread(update_state.save, key, "needs_review", detail=str(exc))
-        await query.edit_message_text(
-            "Результат синхронизации требует проверки. Не повторяй запись автоматически: "
-            + str(exc)[:500]
-        )
-
-
-async def propose_pult_sync_after_project(update: Update, context: ContextTypes.DEFAULT_TYPE,
-                                          project: str, original_message_id: int):
-    """Prepare one separately approved Pult update after an applied project change."""
-    if project != pult_sync.PROJECT_NAME:
-        return
-    chat_id = update.effective_chat.id
-    sync_message_id = -abs(int(original_message_id))
-    key = f"{chat_id}:{sync_message_id}"
-    try:
-        previous = await asyncio.to_thread(
-            update_state.start, chat_id, sync_message_id, project,
-            "Предложение синхронизации после подтверждённого обновления"
-        )
-        if previous["state"] != "received":
-            return
-        draft = await asyncio.wait_for(asyncio.to_thread(pult_sync.draft), timeout=35)
-        await asyncio.to_thread(update_state.save, key, "ready", draft.model_dump_json())
-    except ValueError as exc:
-        if "уже содержит актуальную сводку" in str(exc):
-            await asyncio.to_thread(update_state.save, key, "applied",
-                                    detail="Тестовый Пульт уже актуален, дополнительная запись не нужна")
-            return
-        await asyncio.to_thread(update_state.save, key, "review", detail=str(exc))
-        log.warning("Pult follow-up needs review")
-        await context.bot.send_message(
-            chat_id, "Проект сохранён. Пульт пока не изменён: " + str(exc)[:350]
-        )
-        return
-    except Exception as exc:
-        log.exception("Pult follow-up failed")
-        await asyncio.to_thread(update_state.save, key, "review", detail=str(exc))
-        await context.bot.send_message(
-            chat_id, "Проект сохранён. Синхронизация Пульта требует отдельной проверки; "
-            "никаких изменений в Пульт не внесено."
-        )
-        return
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("Подтвердить тестовый Пульт",
-                             callback_data=f"pult_apply:{sync_message_id}"),
-        InlineKeyboardButton("Отменить", callback_data=f"pult_cancel:{sync_message_id}")
-    ]])
-    await context.bot.send_message(
-        chat_id,
-        "Предлагаю синхронизировать ТЕСТОВЫЙ Пульт после обновления ЖК МОД."
-        + "\nБыло: " + draft.expected
-        + "\nБудет: " + draft.value
-        + "\nТолько поле «Текущий этап / период». Рабочий Пульт не меняется.",
-        reply_markup=keyboard
-    )
+    await query.edit_message_text("Старое предложение больше не применяется. Пульт обновляется автоматически из панели проекта. /синхр_пульт МОД")
 
 
 async def project_update_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1239,9 +1140,10 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
         await query.edit_message_text("Google Sheets подтвердил обновление: " + ", ".join(changed))
     except Exception:
         log.exception("Telegram acknowledgement failed after durable project write")
-    if proposal.project == gantt_sync.PROJECT:
+    if proposal.project in (gantt_sync.PROJECT, gantt_sync.MOD_PROJECT):
         results = []
-        for label, fn in (("Пульт", gantt_sync.sync_summary), ("Гант", gantt_sync.sync)):
+        projections = (("Пульт", gantt_sync.sync_summary), ("Гант", gantt_sync.sync)) if proposal.project == gantt_sync.PROJECT else (("Пульт", gantt_sync.sync_mod_summary),)
+        for label, fn in projections:
             try:
                 await asyncio.to_thread(fn)
                 results.append(label + ": проверен и актуален")
@@ -1251,12 +1153,7 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
         await context.bot.send_message(update.effective_chat.id,
             "Отчёт сохранён. Панель пересчитывается формулами.\n" + "\n".join(results)
             + "\nПри сбое повторять запись отчёта не нужно.")
-    else:
-        try:
-            await propose_pult_sync_after_project(update, context, proposal.project, int(message_id))
-        except Exception:
-            log.exception("Optional Pult follow-up failed after project write")
-
+ 
 
 # ---------- Режим выезда ----------
 

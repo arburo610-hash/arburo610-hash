@@ -17,6 +17,9 @@ PULT = "1a5ZQWEG6EB576NO8XYxXZ2zMTvYY8p4XYSbctQayF6M"
 TEST = "1aHDxoWqo5jVpSIlPb1KsEwjGfnvH-x2ceUI_e6ftflU"
 PRODUCTION = "1Uey8MstJ_jbJBriHRTKg5dtnS6pqzvvqSWQYS1oq6C4"
 PROJECT = "ЖК ОСТРОВ"
+MOD_PROJECT = "ЖК МОД"
+MOD_TEST = "1xPpsq2TLWRPqFMtRza2XraVvUKMZOuZw6VY1u2_YvIw"
+MOD_PRODUCTION = "1SzBEU99reXbf_hOFhCxXDbamhTGArsMNkCqcWRfvsw4"
 _LOCK = threading.RLock()
 ORIGIN = datetime.date(1899, 12, 30)
 FMT = "%d.%m.%Y"
@@ -33,18 +36,22 @@ def _date(value):
     except ValueError as exc:
         raise ValueError("Недопустимая дата в проектной таблице: ожидается ДД.ММ.ГГГГ") from exc
 
-def _guard():
-    if TEST == PRODUCTION or os.environ.get("TEST_PULT_SPREADSHEET_ID", "").strip() != PULT:
+def _guard(project_name=PROJECT):
+    targets = {PROJECT: (TEST, PRODUCTION), MOD_PROJECT: (MOD_TEST, MOD_PRODUCTION)}
+    if project_name not in targets:
+        raise PermissionError("Проект не входит в тестовый контур")
+    test_id, production_id = targets[project_name]
+    if test_id == production_id or os.environ.get("TEST_PULT_SPREADSHEET_ID", "").strip() != PULT:
         raise PermissionError("Требуется закреплённый тестовый Пульт")
     if sheets._pult_read_id() != PULT or sheets.PULT_ID == PULT:
         raise PermissionError("Нельзя заменять рабочий Пульт тестовым")
     if os.environ.get("PULT_SYNC_ENABLED", "").lower() != "true":
         raise PermissionError("Синхронизация тестового Ганта отключена")
-    project = sheets.find_project(PROJECT)
-    if not project or project.get("Проект") != PROJECT:
-        raise PermissionError("ЖК ОСТРОВ отсутствует в тестовом Пульте")
-    if sheets._spreadsheet_id(project.get("Таблица управления", "")) != TEST:
-        raise PermissionError("Пульт указывает не на проверенную тестовую копию ЖК ОСТРОВ")
+    project = sheets.find_project(project_name)
+    if not project or project.get("Проект") != project_name:
+        raise PermissionError("Проект отсутствует в тестовом Пульте")
+    if sheets._spreadsheet_id(project.get("Таблица управления", "")) != test_id:
+        raise PermissionError("Пульт указывает не на проверенную тестовую копию")
 
 def _stage_rows(ws):
     values = ws.get_all_values()
@@ -239,22 +246,23 @@ def _last_confirmed_report_date(ws):
     return max(dates) if dates else None
 
 
-def sync_summary():
-    """Mirror formula-backed Ostrov summary and confirmed journal date.
+def sync_summary(project_name=PROJECT):
+    """Mirror an allowlisted formula-backed project summary and journal date.
     No authored project facts, LLM decisions, or timestamp on mere polling.
     """
     with _LOCK:
-        _guard()
-        record = sheets.find_project(PROJECT)
-        if sheets._test_override_id(record) != TEST:
-            raise PermissionError("Не совпадает тестовая привязка ОСТРОВА")
+        _guard(project_name)
+        test_id = {PROJECT: TEST, MOD_PROJECT: MOD_TEST}[project_name]
+        record = sheets.find_project(project_name)
+        if sheets._test_override_id(record) != test_id:
+            raise PermissionError("Не совпадает тестовая привязка проекта")
         client = sheets._gc()
-        book = client.open_by_key(TEST)
+        book = client.open_by_key(test_id)
         panel = book.worksheet("00 Панель")
         values = panel.get("A3:E6", value_render_option="FORMATTED_VALUE")
         confirmed_date = _last_confirmed_report_date(book.worksheet("01 Журнал проекта"))
         if len(values) != 4:
-            raise ValueError("Неполная панель ОСТРОВА")
+            raise ValueError("Неполная панель проекта")
         expected_labels = [
             ("Проект", "Активные задачи"),
             ("Статус проекта", "В ожидании"),
@@ -264,7 +272,7 @@ def sync_summary():
         for row, labels in zip(values, expected_labels):
             if len(row) != 5 or (row[0], row[3]) != labels:
                 raise ValueError("Структура панели изменилась")
-        if values[0][1] != PROJECT:
+        if values[0][1] != project_name:
             raise PermissionError("Панель относится к другому проекту")
         if any(not row[1] or row[1].startswith("#") for row in values[1:]):
             raise ValueError("Сводка панели не рассчитана")
@@ -278,11 +286,11 @@ def sync_summary():
                    "В общем брифе","Последнее обновление"]
         if not rows or rows[0] != headers:
             raise ValueError("Изменены заголовки тестового Пульта")
-        matches = [(i, row) for i, row in enumerate(rows[1:], 2) if row and row[0] == PROJECT]
+        matches = [(i, row) for i, row in enumerate(rows[1:], 2) if row and row[0] == project_name]
         if len(matches) != 1:
-            raise ValueError("Нужна единственная строка ОСТРОВА")
+            raise ValueError("Нужна единственная строка проекта")
         number, row = matches[0]
-        if len(row) < 9 or sheets._spreadsheet_id(row[8]) != TEST:
+        if len(row) < 9 or sheets._spreadsheet_id(row[8]) != test_id:
             raise PermissionError("Строка Пульта не связана с тестовой копией")
         address = f"B{number}:H{number}"
         date_address = f"K{number}"
@@ -317,6 +325,10 @@ def sync_summary():
                 raise RuntimeError("Синхронизация сводки не подтверждена")
         sheets._cache.clear()
         return {"changed": True}
+
+
+def sync_mod_summary():
+    return sync_summary(MOD_PROJECT)
 
 
 def status():

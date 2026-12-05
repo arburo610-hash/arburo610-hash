@@ -148,6 +148,54 @@ class GanttSyncTests(unittest.TestCase):
         self.assertEqual(result["pred_end"], "27.11.2026")
         self.assertEqual(result["end"], "24.11.2026")
 
+    def test_mod_guard_rejects_working_project_and_unknown_project(self):
+        env = {"TEST_PULT_SPREADSHEET_ID": mod.PULT, "PULT_SYNC_ENABLED": "true"}
+        record = {"Проект": mod.MOD_PROJECT, "Таблица управления": mod.MOD_PRODUCTION}
+        with patch.dict(mod.os.environ, env, clear=True), \
+             patch.object(mod.sheets, "_pult_read_id", return_value=mod.PULT), \
+             patch.object(mod.sheets, "find_project", return_value=record):
+            with self.assertRaises(PermissionError):
+                mod._guard(mod.MOD_PROJECT)
+            with self.assertRaises(PermissionError):
+                mod._guard("Другой проект")
+            record["Таблица управления"] = mod.MOD_TEST
+            mod._guard(mod.MOD_PROJECT)
+
+    def test_mod_summary_updates_only_its_row(self):
+        client, book, panel, journal, ws = [MagicMock() for _ in range(5)]
+        client.open_by_key.side_effect = lambda key: book if key == mod.MOD_TEST else MagicMock(worksheet=lambda name: ws)
+        book.worksheet.side_effect = lambda name: panel if name == "00 Панель" else journal
+        panel.get.return_value = [
+            ["Проект", mod.MOD_PROJECT, "", "Активные задачи", "12"],
+            ["Статус проекта", "В работе", "", "В ожидании", "0"],
+            ["Текущий этап", "Этап 2", "", "Блокирующие вопросы", "16"],
+            ["План завершения этапа", "Не задан", "", "Актуальные решения", "20"]
+        ]
+        journal.get_all_values.return_value = [["Дата", "Тип", "Источник"]]
+        headers = ["Проект","Статус","Текущий этап / период","Ближайший срок",
+                   "Активные задачи","В ожидании","Блокеры","Актуальные решения","Таблица управления",
+                   "В общем брифе","Последнее обновление"]
+        row = [mod.MOD_PROJECT, "В работе", "Старый этап", "Старый срок",
+               "11", "0", "16", "20", mod.MOD_TEST, "Да", "04.11.2026"]
+        other = [mod.PROJECT, "", "", "", "3", "0", "0", "1", mod.TEST, "Да", "05.12.2026"]
+        expected = ["В работе", "Этап 2", "Не задан", 12, 0, 16, 20]
+        def read(address, **kwargs):
+            if address == "A1:K30": return [headers, other, row]
+            if address == "B3:K3": return [row[1:]]
+            if address == "A3:K3": return [row]
+            if address == "B3:H3": return [[str(v) for v in expected]]
+            raise AssertionError(address)
+        ws.get.side_effect = read
+        with patch.object(mod, "_guard"), patch.object(mod.sheets, "_gc", return_value=client, create=True), \
+             patch.object(mod.sheets, "_test_override_id", return_value=mod.MOD_TEST, create=True), \
+             patch.object(mod.sheets, "_cache", {}, create=True):
+            self.assertTrue(mod.sync_mod_summary()["changed"])
+            ws.batch_update.assert_called_once_with([{"range": "B3:H3", "values": [expected]}], raw=True)
+            row[1:8] = [str(v) for v in expected]
+            ws.batch_update.reset_mock()
+            self.assertFalse(mod.sync_mod_summary()["changed"])
+            ws.batch_update.assert_not_called()
+
     def test_test_only_pult_guard(self):
         with patch.dict(mod.os.environ, {"TEST_PULT_SPREADSHEET_ID": "wrong"}, clear=True):
             with self.assertRaises(PermissionError):
