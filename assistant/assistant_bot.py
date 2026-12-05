@@ -424,6 +424,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def brief_request():
     """Use the same verified source for both manual and scheduled briefings."""
     source = sheets.pult_read_source()
+    if source == "МИГРАЦИОННЫЙ Пульт":
+        return ("МИГРАЦИОННЫЙ БРИФ — не рабочий отчёт. МОД и ОСТРОВ — миграционные копии; прочие проекты только для чтения.\n\n" + BRIEF_PROMPT)
     if source == "ТЕСТОВЫЙ Пульт":
         return (
             "РЕЖИМ ТЕСТА: данные общего Пульта прочитай из ТЕСТОВОЙ КОПИИ. "
@@ -656,6 +658,8 @@ async def prepare_project_report(update, context, project, facts):
             await update.message.reply_text("Не удалось извлечь изменения. Ничего не записано.")
             return
         parsed.project = current["проект"]
+        parsed.project_id = current["project_id"]
+        parsed.pult_id = current["pult_id"]
         parsed.source_message = facts
         parsed = await asyncio.wait_for(asyncio.to_thread(project_updates.prepare, parsed, facts), timeout=90)
         if parsed.patches or parsed.new_tasks:
@@ -1736,7 +1740,7 @@ def main():
         )
 
     # Pilot-only projection refresh every 15 minutes. Refuses production IDs.
-    if os.environ.get("TEST_PULT_SPREADSHEET_ID") == gantt_sync.PULT and os.environ.get("PULT_SYNC_ENABLED", "").lower() == "true":
+    if sheets._active_contour() is not None and os.environ.get("PULT_SYNC_ENABLED", "").lower() == "true":
         app.job_queue.run_repeating(scheduled_gantt_sync, interval=900, first=120)
 
     threading.Thread(target=media.preload, daemon=True).start()

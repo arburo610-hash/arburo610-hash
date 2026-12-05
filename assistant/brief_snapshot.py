@@ -79,7 +79,8 @@ def is_brief_request(text):
 
 def mark_verified_brief(answer, snapshot):
     """Attach the verified route marker independently of model output."""
-    mode = "ТЕСТОВЫЙ" if snapshot.get("тестовый_бриф") else "РАБОЧИЙ"
+    mode = ("МИГРАЦИОННЫЙ" if snapshot.get("миграционный_бриф") else
+            "ТЕСТОВЫЙ" if snapshot.get("тестовый_бриф") else "РАБОЧИЙ")
     return f"{BRIEF_VERSION} | {mode}\n{answer}"
 
 
@@ -170,7 +171,8 @@ def gather():
         "дата": now.strftime("%Y-%m-%d %H:%M"),
         "время": "Москва",
         "источник_пульта": source_name,
-        "тестовый_бриф": source_name == "ТЕСТОВЫЙ Пульт",
+        "тестовый_бриф": source_name in ("ТЕСТОВЫЙ Пульт", "МИГРАЦИОННЫЙ Пульт"),
+        "миграционный_бриф": source_name == "МИГРАЦИОННЫЙ Пульт",
         "проекты": [],
         "события": [],
         "ошибки": []
@@ -182,7 +184,7 @@ def gather():
             "проект": name,
             "сведения_пульта": project,
             "источник": (
-                "тестовая копия проекта" if sheets._test_override_id(project)
+                ("миграционная копия проекта" if output["миграционный_бриф"] else "тестовая копия проекта") if sheets._test_override_id(project)
                 else "таблица по ссылке Пульта (без тестовой подмены)"
             ),
             "разделы": {},
@@ -241,7 +243,7 @@ def _compact_task(task):
 
 def select_brief(snapshot):
     """Select disjoint, bounded groups before the model sees the data."""
-    result = {k: snapshot.get(k) for k in ("дата", "тестовый_бриф", "ошибки")}
+    result = {k: snapshot.get(k) for k in ("дата", "тестовый_бриф", "миграционный_бриф", "ошибки")}
     result["активные"] = []
     result["архив"] = []
     focus = []
@@ -329,7 +331,8 @@ def select_brief(snapshot):
 def prompt(snapshot):
     if not snapshot or not snapshot.get("проекты"):
         raise ValueError("Нет доступного Пульта — составление брифа запрещено")
-    header = "ТЕСТОВЫЙ БРИФ — не рабочий отчёт." if snapshot.get("тестовый_бриф") else "Управленческий бриф."
+    header = ("МИГРАЦИОННЫЙ БРИФ — не рабочий отчёт." if snapshot.get("миграционный_бриф") else
+              "ТЕСТОВЫЙ БРИФ — не рабочий отчёт." if snapshot.get("тестовый_бриф") else "Управленческий бриф.")
     return (
         header + "\n"
         "Составь короткую русскоязычную сводку для телефона, целевой объём 250–350 слов. "

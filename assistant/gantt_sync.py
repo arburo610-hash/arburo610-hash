@@ -232,7 +232,7 @@ def sync():
         sheets._cache.clear()
         return {"changed":True,"writes":len(expected_rows)}
 
-def _last_confirmed_report_date(ws):
+def _last_confirmed_report_date(ws, source_name="Подтверждённое сообщение в тестовом Telegram"):
     """Use only dated, confirmed test Telegram change records, not poll time."""
     rows = ws.get_all_values()
     required = ("Дата", "Тип", "Источник")
@@ -244,7 +244,7 @@ def _last_confirmed_report_date(ws):
         if len(row) <= max(columns):
             continue
         date, kind, source = (row[i].strip() for i in columns)
-        if kind != "Изменение" or source != "Подтверждённое сообщение в тестовом Telegram":
+        if kind != "Изменение" or source != source_name:
             continue
         if not date:
             raise ValueError("В подтверждённой записи журнала отсутствует дата")
@@ -265,7 +265,10 @@ def sync_summary(project_name=PROJECT):
         book = client.open_by_key(test_id)
         panel = book.worksheet("00 Панель")
         values = panel.get("A3:E6", value_render_option="FORMATTED_VALUE")
-        confirmed_date = _last_confirmed_report_date(book.worksheet("01 Журнал проекта"))
+        confirmed_date = _last_confirmed_report_date(
+            book.worksheet("01 Журнал проекта"),
+            "Подтверждённое сообщение в миграционном Telegram" if contour.name == "migration"
+            else "Подтверждённое сообщение в тестовом Telegram")
         if len(values) != 4:
             raise ValueError("Неполная панель проекта")
         expected_labels = [

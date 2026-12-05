@@ -48,9 +48,7 @@ def pult_read_source():
     contour = _active_contour()
     if contour is None:
         return "Рабочий Пульт"
-    # Preserve the non-production marker used by existing brief code until
-    # the dedicated migration label is integrated.
-    return "ТЕСТОВЫЙ Пульт"
+    return "МИГРАЦИОННЫЙ Пульт" if contour.name == "migration" else "ТЕСТОВЫЙ Пульт"
 
 # Разделы таблицы проекта: короткое имя -> префикс названия листа
 SECTIONS = {

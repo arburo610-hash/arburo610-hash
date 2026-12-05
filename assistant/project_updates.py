@@ -41,6 +41,8 @@ class Proposal(BaseModel):
     patches: list[Patch] = Field(default_factory=list, max_length=12)
     unresolved: list[str] = Field(default_factory=list)
     new_tasks: list[NewTask] = Field(default_factory=list, max_length=6)
+    project_id: str = ""
+    pult_id: str = ""
     source_message: str = ""
     unchanged: list[str] = Field(default_factory=list)
 
@@ -58,18 +60,31 @@ DOCUMENT_STATUSES = {
 
 
 
+def _report_target(project_name):
+    contour = sheets._active_contour()
+    if contour is None:
+        raise PermissionError("Отчёты разрешены только в изолированном контуре")
+    project = sheets.find_project(project_name)
+    if not project or project.get("Проект") not in contour.projects:
+        raise PermissionError("Проект не разрешён для отчётов")
+    sheet_id = sheets._test_override_id(project)
+    if sheet_id != contour.projects[project["Проект"]]:
+        raise PermissionError("Нет проверенной копии проекта")
+    sheets._assert_test_write_allowed(sheet_id)
+    return contour, project, sheet_id
+
+
+def _check_proposal_target(proposal):
+    contour, project, sheet_id = _report_target(proposal.project)
+    if (proposal.project != project["Проект"] or proposal.project_id != sheet_id
+            or proposal.pult_id != contour.pult_id):
+        raise PermissionError("Предложение устарело или относится к другому контуру")
+    return contour, sheet_id
+
+
 def _snapshot(project_name):
     """One metadata lookup and one batch values read for the report."""
-    project = sheets.find_project(project_name)
-    if not project:
-        raise ValueError("Не найден проект в Пульте")
-    if sheets._pult_read_id() != sheets.PILOT_TEST_PULT_ID:
-        raise PermissionError("Отчёты разрешены только в тестовом Пульте")
-    sheet_id = sheets._test_override_id(project)
-    if sheet_id not in {"1aHDxoWqo5jVpSIlPb1KsEwjGfnvH-x2ceUI_e6ftflU",
-                        "1xPpsq2TLWRPqFMtRza2XraVvUKMZOuZw6VY1u2_YvIw"}:
-        raise PermissionError("Нет проверенной тестовой копии проекта")
-    sheets._assert_test_write_allowed(sheet_id)
+    contour, project, sheet_id = _report_target(project_name)
     book = sheets._gc().open_by_key(sheet_id)
     worksheets = book.worksheets()
     sections = ("этапы", "задачи", "журнал")
@@ -94,7 +109,8 @@ def _snapshot(project_name):
 
 def context_for(project_name):
     project, tabs, grids = _snapshot(project_name)
-    result = {"проект": project.get("Проект"), "пульт": {
+    contour, _, sheet_id = _report_target(project["Проект"])
+    result = {"проект": project.get("Проект"), "project_id": sheet_id, "pult_id": contour.pult_id, "пульт": {
         "Статус": project.get("Статус"), "Текущий этап / период": project.get("Текущий этап / период")}}
     for section in ("этапы", "задачи", "журнал"):
         records = sheets._rows_as_dicts(grids[section])
@@ -304,6 +320,7 @@ def prepare(proposal: Proposal, source_message: str = ""):
 
     Called when drafting, never writes to Google Sheets.
     """
+    _check_proposal_target(proposal)
     snapshot = _snapshot(proposal.project)
     accepted = []
     rejected = []
@@ -382,6 +399,7 @@ def prepare(proposal: Proposal, source_message: str = ""):
 
 
 def validate(proposal: Proposal):
+    _check_proposal_target(proposal)
     if not proposal.patches and not proposal.new_tasks:
         raise ValueError("Нет конкретных изменений для записи")
     snapshot = _snapshot(proposal.project)
@@ -405,15 +423,7 @@ def validate(proposal: Proposal):
 
 
 def apply(proposal: Proposal):
-    # Same test-copy protection for updates and existing append-based workflows.
-    project = sheets.find_project(proposal.project)
-    if not project:
-        raise ValueError("Проект не найден в Пульте")
-    spreadsheet_id = sheets._test_override_id(project)
-    if not spreadsheet_id:
-        raise PermissionError("Для проекта не указана тестовая копия")
-    sheets._assert_test_write_allowed(spreadsheet_id)
-    # Recheck the journal and exact test target before any write.
+    contour, spreadsheet_id = _check_proposal_target(proposal)
     _snapshot(proposal.project)
     # No blind bulk replacement. Stop on conflict and report what was already written.
     validate(proposal)
@@ -421,6 +431,7 @@ def apply(proposal: Proposal):
     log_items = []
     for patch in proposal.patches:
         try:
+            _check_proposal_target(proposal)
             ws, row, col = inspect_patch(proposal.project, patch)
             ws.update_cell(row, col, patch.value)
             observed = ws.cell(row, col).value or ""
@@ -436,6 +447,7 @@ def apply(proposal: Proposal):
             ) from exc
     for task in proposal.new_tasks:
         try:
+            _check_proposal_target(proposal)
             inspect_new_task(proposal.project, task)
             ids = sheets.append_records(proposal.project, "задачи", [{
                 "Этап": task.stage, "Задача": task.title, "Ответственный": task.responsible,
@@ -454,11 +466,13 @@ def apply(proposal: Proposal):
             ) from exc
     if log_items:
         try:
+            _check_proposal_target(proposal)
             sheets.append_records(proposal.project, "журнал", [{
                 "Дата": datetime.datetime.now(ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y"),
                 "Тип": "Изменение", "Содержание": "; ".join(log_items)[:3500],
                 "Ответственный / участник": "Я / GPT-ассистент",
-                "Источник": "Подтверждённое сообщение в тестовом Telegram",
+                "Источник": ("Подтверждённое сообщение в миграционном Telegram" if contour.name == "migration"
+                             else "Подтверждённое сообщение в тестовом Telegram"),
                 "Комментарий": ("Исходное сообщение: " + proposal.source_message)[:2000],
             }])
         except Exception as exc:
