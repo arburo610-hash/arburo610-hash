@@ -8,7 +8,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import contour_config
+
 fake_sheets = types.ModuleType("sheets")
+fake_sheets._active_contour = lambda: contour_config.PILOT
 fake_sheets.PULT_ID = "working-pult"
 fake_sheets._pult_read_id = lambda: "test-pult"
 fake_sheets._spreadsheet_id = lambda x: x
@@ -116,7 +120,7 @@ class GanttSyncTests(unittest.TestCase):
             for change in changes:
                 change["range"] = "'Проекты'!" + change["range"]
         ws.batch_update.side_effect = mutate_ranges
-        with patch.object(mod, "_guard"), patch.object(mod.sheets, "_gc", return_value=client, create=True), \
+        with patch.object(mod, "_guard", return_value=(contour_config.PILOT, mod.TEST)), patch.object(mod.sheets, "_gc", return_value=client, create=True), \
              patch.object(mod.sheets, "_test_override_id", return_value=mod.TEST, create=True), \
              patch.object(mod.sheets, "_cache", {}, create=True):
             self.assertTrue(mod.sync_summary()["changed"])
@@ -186,7 +190,7 @@ class GanttSyncTests(unittest.TestCase):
             if address == "B3:H3": return [[str(v) for v in expected]]
             raise AssertionError(address)
         ws.get.side_effect = read
-        with patch.object(mod, "_guard"), patch.object(mod.sheets, "_gc", return_value=client, create=True), \
+        with patch.object(mod, "_guard", return_value=(contour_config.PILOT, mod.MOD_TEST)), patch.object(mod.sheets, "_gc", return_value=client, create=True), \
              patch.object(mod.sheets, "_test_override_id", return_value=mod.MOD_TEST, create=True), \
              patch.object(mod.sheets, "_cache", {}, create=True):
             self.assertTrue(mod.sync_mod_summary()["changed"])
@@ -195,6 +199,21 @@ class GanttSyncTests(unittest.TestCase):
             ws.batch_update.reset_mock()
             self.assertFalse(mod.sync_mod_summary()["changed"])
             ws.batch_update.assert_not_called()
+
+    def test_migration_guard_checks_exact_target(self):
+        profile = contour_config.MIGRATION
+        target = profile.projects[mod.PROJECT]
+        record = {"Проект": mod.PROJECT, "Таблица управления": target}
+        with patch.dict(mod.os.environ, {"PULT_SYNC_ENABLED": "true"}, clear=True), \
+             patch.object(mod.sheets, "_active_contour", return_value=profile), \
+             patch.object(mod.sheets, "_pult_read_id", return_value=profile.pult_id), \
+             patch.object(mod.sheets, "find_project", return_value=record):
+            self.assertEqual(mod._guard(), (profile, target))
+            record["Таблица управления"] = mod.TEST
+            with self.assertRaises(PermissionError):
+                mod._guard()
+            with self.assertRaises(PermissionError):
+                mod._guard("ЖК Братьев Гранат")
 
     def test_test_only_pult_guard(self):
         with patch.dict(mod.os.environ, {"TEST_PULT_SPREADSHEET_ID": "wrong"}, clear=True):

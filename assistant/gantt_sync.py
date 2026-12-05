@@ -11,14 +11,15 @@ import re
 import threading
 from zoneinfo import ZoneInfo
 import sheets
+import contour_config
 
 LOG = logging.getLogger("assistant.gantt_sync")
-PULT = "1a5ZQWEG6EB576NO8XYxXZ2zMTvYY8p4XYSbctQayF6M"
-TEST = "1aHDxoWqo5jVpSIlPb1KsEwjGfnvH-x2ceUI_e6ftflU"
+PULT = contour_config.PILOT.pult_id
+TEST = contour_config.PILOT.projects["ЖК ОСТРОВ"]
 PRODUCTION = "1Uey8MstJ_jbJBriHRTKg5dtnS6pqzvvqSWQYS1oq6C4"
 PROJECT = "ЖК ОСТРОВ"
 MOD_PROJECT = "ЖК МОД"
-MOD_TEST = "1xPpsq2TLWRPqFMtRza2XraVvUKMZOuZw6VY1u2_YvIw"
+MOD_TEST = contour_config.PILOT.projects["ЖК МОД"]
 MOD_PRODUCTION = "1SzBEU99reXbf_hOFhCxXDbamhTGArsMNkCqcWRfvsw4"
 _LOCK = threading.RLock()
 ORIGIN = datetime.date(1899, 12, 30)
@@ -36,22 +37,26 @@ def _date(value):
     except ValueError as exc:
         raise ValueError("Недопустимая дата в проектной таблице: ожидается ДД.ММ.ГГГГ") from exc
 
+def _routing(project_name=PROJECT):
+    contour = sheets._active_contour()
+    if contour is None or project_name not in contour.projects:
+        raise PermissionError("Проект не входит в изолированный контур")
+    return contour, contour.projects[project_name]
+
+
 def _guard(project_name=PROJECT):
-    targets = {PROJECT: (TEST, PRODUCTION), MOD_PROJECT: (MOD_TEST, MOD_PRODUCTION)}
-    if project_name not in targets:
-        raise PermissionError("Проект не входит в тестовый контур")
-    test_id, production_id = targets[project_name]
-    if test_id == production_id or os.environ.get("TEST_PULT_SPREADSHEET_ID", "").strip() != PULT:
-        raise PermissionError("Требуется закреплённый тестовый Пульт")
-    if sheets._pult_read_id() != PULT or sheets.PULT_ID == PULT:
-        raise PermissionError("Нельзя заменять рабочий Пульт тестовым")
+    contour, target = _routing(project_name)
+    if sheets._pult_read_id() != contour.pult_id or sheets.PULT_ID == contour.pult_id:
+        raise PermissionError("Требуется закреплённый изолированный Пульт")
     if os.environ.get("PULT_SYNC_ENABLED", "").lower() != "true":
-        raise PermissionError("Синхронизация тестового Ганта отключена")
+        raise PermissionError("Синхронизация изолированного Ганта отключена")
     project = sheets.find_project(project_name)
     if not project or project.get("Проект") != project_name:
-        raise PermissionError("Проект отсутствует в тестовом Пульте")
-    if sheets._spreadsheet_id(project.get("Таблица управления", "")) != test_id:
-        raise PermissionError("Пульт указывает не на проверенную тестовую копию")
+        raise PermissionError("Проект отсутствует в изолированном Пульте")
+    contour_config.require_project(
+        contour, project_name,
+        sheets._spreadsheet_id(project.get("Таблица управления", "")), target)
+    return contour, target
 
 def _stage_rows(ws):
     values = ws.get_all_values()
@@ -154,10 +159,10 @@ def _projection(stage, weeks, pause_intervals, active_pause=False):
 def sync():
     """Idempotent refresh. Never touches project dates or signed documents."""
     with _LOCK:
-        _guard()
+        contour, target = _guard()
         client=sheets._gc()
-        project=client.open_by_key(TEST)
-        pult=client.open_by_key(PULT)
+        project=client.open_by_key(target)
+        pult=client.open_by_key(contour.pult_id)
         stages=_stage_rows(project.worksheet("02 Этапы"))
         active_stages = set()
         pauses=_pauses(project.worksheet("Паузы | ТЕСТ"), active_stages)
@@ -177,12 +182,13 @@ def sync():
             s=_projection(stages[i],weeks,pauses[i],active_pause=i in active_stages)
             src=(list(source_rows[i-1])+[""]*31)[:31]
             proposed=[s["start"],s["end"],s["actual_start"],s["actual_end"],
-                      s["stage_status"],s["work_status"] or src[8],s["advance"],s["act"]]
+                      s["stage_status"],s["work_status"],s["advance"],s["act"]]
             # Keep source columns N:AA and AB:AD coherent with stage data.
             dates=[s["pred_start"],s["pred_end"],s["paused"]]
             proposed_marks=s["plan_marks"]
             proposed_status=("Период задан" if s["start"] and s["end"] else
-                             "Нет плановых дат")
+                             "Только начало; срок требует сверки" if s["start"] else
+                             "Только завершение" if s["end"] else "Нет плановых дат")
             blocks={
                 f"D{9+i}:H{9+i}":proposed[:5],
                 f"I{9+i}:K{9+i}":proposed[5:8],
@@ -251,8 +257,7 @@ def sync_summary(project_name=PROJECT):
     No authored project facts, LLM decisions, or timestamp on mere polling.
     """
     with _LOCK:
-        _guard(project_name)
-        test_id = {PROJECT: TEST, MOD_PROJECT: MOD_TEST}[project_name]
+        contour, test_id = _guard(project_name)
         record = sheets.find_project(project_name)
         if sheets._test_override_id(record) != test_id:
             raise PermissionError("Не совпадает тестовая привязка проекта")
@@ -279,14 +284,16 @@ def sync_summary(project_name=PROJECT):
         counts = [row[4] for row in values]
         if any(not re.fullmatch(r"\d+", str(v)) for v in counts):
             raise ValueError("Некорректные счётчики панели")
-        ws = client.open_by_key(PULT).worksheet("Проекты")
+        ws = client.open_by_key(contour.pult_id).worksheet("Проекты")
         rows = ws.get("A1:K30", value_render_option="FORMATTED_VALUE")
         headers = ["Проект","Статус","Текущий этап / период","Ближайший срок",
                    "Активные задачи","В ожидании","Блокеры","Актуальные решения","Таблица управления",
                    "В общем брифе","Последнее обновление"]
         if not rows or rows[0] != headers:
             raise ValueError("Изменены заголовки тестового Пульта")
-        matches = [(i, row) for i, row in enumerate(rows[1:], 2) if row and row[0] == project_name]
+        matches = [(i, row) for i, row in enumerate(rows[1:], 2)
+                   if len(row) >= 9 and row[0] == project_name
+                   and sheets._spreadsheet_id(row[8])]
         if len(matches) != 1:
             raise ValueError("Нужна единственная строка проекта")
         number, row = matches[0]
@@ -333,10 +340,10 @@ def sync_mod_summary():
 
 def status():
     """Read-only compare; never write when user is only checking status."""
-    _guard()
+    contour, target = _guard()
     client=sheets._gc()
-    project=client.open_by_key(TEST)
-    pult=client.open_by_key(PULT)
+    project=client.open_by_key(target)
+    pult=client.open_by_key(contour.pult_id)
     stages=_stage_rows(project.worksheet("02 Этапы"))
     pauses=_pauses(project.worksheet("Паузы | ТЕСТ"))
     gantt=pult.worksheet("Гант | ТЕСТ")
