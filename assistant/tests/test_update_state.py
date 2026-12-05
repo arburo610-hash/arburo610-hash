@@ -7,6 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import update_state
+import contour_config
+from unittest.mock import patch
 
 
 class UpdateStateTests(unittest.TestCase):
@@ -49,6 +51,29 @@ class UpdateStateTests(unittest.TestCase):
         self.assertEqual(update_state.latest(1)["state"], "failed")
         self.assertEqual(update_state.latest(1)["detail"], "потеря соединения")
         self.assertIsNone(update_state.latest(2))
+
+    def test_legacy_and_other_contours_are_inaccessible(self):
+        with patch.dict(os.environ, {}, clear=True):
+            update_state.start(7, 42, "ЖК ОСТРОВ", "legacy")
+            update_state.save("7:42", "ready", "{}")
+        for profile in (contour_config.PILOT, contour_config.MIGRATION):
+            with patch.dict(os.environ, {"ASSISTANT_CONTOUR": profile.name,
+                                        "TEST_PULT_SPREADSHEET_ID": profile.pult_id}, clear=True):
+                self.assertIsNone(update_state.get("7:42"))
+                self.assertFalse(update_state.claim_apply("7:42"))
+                self.assertIsNone(update_state.latest(7))
+                self.assertEqual(update_state.start(7, 42, "ЖК ОСТРОВ", profile.name)["key"], "7:42")
+                update_state.save("7:42", "ready", "{}")
+                self.assertTrue(update_state.claim_apply("7:42"))
+                self.assertFalse(update_state.claim_apply("7:42"))
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(update_state.get("7:42")["state"], "ready")
+
+    def test_wrong_profile_fails_closed(self):
+        with patch.dict(os.environ, {"ASSISTANT_CONTOUR": "migration",
+                                    "TEST_PULT_SPREADSHEET_ID": contour_config.PILOT.pult_id}, clear=True):
+            with self.assertRaises(PermissionError):
+                update_state.claim_apply("7:42")
 
     def test_different_messages_are_independent(self):
         update_state.start(1, 1, "ЖК МОД", "первый")
