@@ -46,17 +46,28 @@ class PauseTests(unittest.TestCase):
 
     def test_apply_rejects_future_pause_before_sheet_write(self):
         fake = types.SimpleNamespace(
-            action="start", project_id=pause.TEST, stage=1,
+            action="start", project_id=pause.TEST, pult_id="test-pult", stage=1,
             start="30.12.2099", reason="Клиент попросил паузу", pause_id="OST-P-001")
         ws = MagicMock()
         ws.get_all_values.return_value = [[
             "ID паузы", "Этап №", "Начало паузы", "Дата возобновления",
             "Статус", "Влияет на прогноз"
         ]]
-        with patch.object(pause, "_guard"), patch.object(pause, "_ws", return_value=ws):
+        with patch.object(pause, "_guard", return_value=(types.SimpleNamespace(pult_id="test-pult"), pause.TEST)), patch.object(pause, "_ws", return_value=ws):
             with self.assertRaises(ValueError):
                 pause.apply(fake)
         ws.batch_update.assert_not_called()
+
+    def test_old_or_cross_contour_proposal_rejected_before_opening_sheet(self):
+        profile = types.SimpleNamespace(pult_id="migration-pult")
+        with patch.object(pause, "_guard", return_value=(profile, "migration-ostrov")), patch.object(pause, "_ws") as ws:
+            for project_id, pult_id in ((pause.TEST, "test-pult"),
+                                        ("migration-ostrov", ""),
+                                        ("migration-ostrov", "test-pult")):
+                proposal = types.SimpleNamespace(project_id=project_id, pult_id=pult_id, stage=1)
+                with self.assertRaises(PermissionError):
+                    pause.apply(proposal)
+            ws.assert_not_called()
 
     def test_pause_refreshes_both_projections(self):
         with patch.object(pause.gantt_sync, "sync_summary", return_value={"changed": True}) as pult, \

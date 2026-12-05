@@ -23,6 +23,7 @@ class PauseProposal(BaseModel):
     action: str
     project_id: str
     stage: int
+    pult_id: str = ""
     start: str = ""
     resume: str = ""
     reason: str = ""
@@ -43,17 +44,18 @@ def _parse(text):
 
 
 def _guard():
-    gantt_sync._guard()
+    contour, target = gantt_sync._guard()
     if os.environ.get("PROJECT_UPDATES_ENABLED", "").lower() != "true":
-        raise PermissionError("Тестовая запись в проект отключена")
+        raise PermissionError("Запись в изолированный проект отключена")
     project = sheets.find_project(PROJECT)
-    if sheets._test_override_id(project) != TEST:
-        raise PermissionError("ЖК ОСТРОВ не включён в тестовый список перенаправления")
-    sheets._assert_test_write_allowed(TEST)
+    if sheets._test_override_id(project) != target:
+        raise PermissionError("ЖК ОСТРОВ не включён в текущий контур")
+    sheets._assert_test_write_allowed(target)
+    return contour, target
 
 
-def _ws():
-    return sheets._gc().open_by_key(TEST).worksheet(SHEET)
+def _ws(target):
+    return sheets._gc().open_by_key(target).worksheet(SHEET)
 
 
 def _rows(ws):
@@ -90,12 +92,12 @@ def draft_start(stage, start, reason):
     reason = str(reason or "").strip()
     if len(reason) < 8 or len(reason) > 400:
         raise ValueError("Укажи конкретную причину паузы (8–400 символов)")
-    _guard()
-    ws = _ws()
+    contour, target = _guard()
+    ws = _ws(target)
     rows = _rows(ws)
     if _active(rows, stage):
         raise ValueError("У этапа уже есть активная пауза. Сначала укажи возобновление")
-    stage_row = sheets._gc().open_by_key(TEST).worksheet("02 Этапы").row_values(stage + 1)
+    stage_row = sheets._gc().open_by_key(target).worksheet("02 Этапы").row_values(stage + 1)
     if not stage_row or stage_row[0] != str(stage):
         raise ValueError("Строка этапа изменилась")
     if stage_row[9] in ("Завершён", "Закрыт"):
@@ -107,7 +109,7 @@ def draft_start(stage, start, reason):
     seq = 1
     while f"OST-P-{seq:03d}" in ids:
         seq += 1
-    return PauseProposal(action="start",project_id=TEST,stage=stage,
+    return PauseProposal(action="start",project_id=target,pult_id=contour.pult_id,stage=stage,
                          start=start,reason=reason,pause_id=f"OST-P-{seq:03d}")
 
 
@@ -117,24 +119,25 @@ def draft_resume(stage, resume):
     d = _parse(resume)
     if d > datetime.datetime.now(ZoneInfo("Europe/Moscow")).date():
         raise ValueError("Нельзя подтвердить будущее возобновление как состоявшееся")
-    _guard()
-    active = _active(_rows(_ws()),stage)
+    contour, target = _guard()
+    active = _active(_rows(_ws(target)),stage)
     if active is None:
         raise ValueError("Для этого этапа нет активной паузы")
     row, item = active
     if d <= _parse(item["Начало паузы"]):
         raise ValueError("Возобновление должно быть позже начала паузы")
-    return PauseProposal(action="resume",project_id=TEST,stage=stage,
+    return PauseProposal(action="resume",project_id=target,pult_id=contour.pult_id,stage=stage,
                          row=row,pause_id=item["ID паузы"],
                          start=item["Начало паузы"],resume=resume,
                          old_resume=item["Дата возобновления"],old_state=item["Статус"])
 
 
 def apply(proposal):
-    _guard()
-    if proposal.project_id != TEST or proposal.stage not in (1,2,3):
-        raise PermissionError("Пауза относится к неверной таблице")
-    ws = _ws()
+    contour, target = _guard()
+    if (proposal.project_id != target or proposal.pult_id != contour.pult_id
+            or proposal.stage not in (1,2,3)):
+        raise PermissionError("Пауза относится к другому контуру или устаревшему предложению")
+    ws = _ws(target)
     existing = _rows(ws)
     if proposal.action == "start":
         if _parse(proposal.start) > datetime.datetime.now(ZoneInfo("Europe/Moscow")).date():
@@ -149,7 +152,7 @@ def apply(proposal):
         # modifies the signed agreement. The source of the event is Telegram.
         stamp = datetime.datetime.now(ZoneInfo("Europe/Moscow")).strftime(DATE)
         record = [proposal.pause_id,proposal.stage,proposal.reason,proposal.start,
-                  "","Активна","Заказчик","Telegram: подтверждено дизайнером",
+                  "","Активна","Заказчик",f"Telegram ({contour.name}): подтверждено дизайнером",
                   "", "Да",stamp,
                   "Влияет на рабочий прогноз; продление договорного срока требует отдельной проверки."]
         # The sheet has prefilled formulas in I2:I160. append_row would
