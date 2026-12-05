@@ -14,6 +14,7 @@ gantt.TEST = "test-ostrov"
 gantt.PROJECT = "ЖК ОСТРОВ"
 gantt._guard = MagicMock()
 gantt.sync = MagicMock(return_value={"changed": True})
+gantt.sync_summary = MagicMock(return_value={"changed": True})
 pyd = types.ModuleType("pydantic")
 pyd.BaseModel = object
 spec = importlib.util.spec_from_file_location("pause_actions_test", base / "pause_actions.py")
@@ -56,6 +57,22 @@ class PauseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pause.apply(fake)
         ws.batch_update.assert_not_called()
+
+    def test_pause_refreshes_both_projections(self):
+        with patch.object(pause.gantt_sync, "sync_summary", return_value={"changed": True}) as pult, \
+             patch.object(pause.gantt_sync, "sync", return_value={"changed": False}) as gantt_sync:
+            msg = pause._refresh_after_pause("Пауза сохранена")
+            pult.assert_called_once_with()
+            gantt_sync.assert_called_once_with()
+            self.assertIn("Пульт: обновлён", msg)
+            self.assertIn("Гант: уже актуален", msg)
+
+    def test_pause_refresh_still_attempts_gantt_when_pult_fails(self):
+        with patch.object(pause.gantt_sync, "sync_summary", side_effect=RuntimeError("test")), \
+             patch.object(pause.gantt_sync, "sync", return_value={"changed": True}) as gantt_sync:
+            with self.assertRaisesRegex(RuntimeError, "запись в проекте сохранена"):
+                pause._refresh_after_pause("Пауза сохранена")
+            gantt_sync.assert_called_once_with()
 
     def test_test_only_guard_blocks_invalid_flag(self):
         with patch.object(pause.gantt_sync, "_guard", side_effect=PermissionError("blocked")):

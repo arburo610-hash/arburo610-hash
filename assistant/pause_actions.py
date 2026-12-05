@@ -196,10 +196,22 @@ def apply(proposal):
     else:
         raise ValueError("Неизвестное действие с паузой")
     sheets._cache.clear()
-    # Do NOT rollback recorded event if secondary Gantt sync fails.
-    # A periodic guarded sync will reconcile the derived view.
-    try:
-        result=gantt_sync.sync()
-        return msg+("; тестовый Гант обновлён" if result["changed"] else "; тестовый Гант уже актуален")
-    except Exception as exc:
-        raise RuntimeError(msg+"; запись в проекте сохранена, но обновление Ганта требует проверки: "+type(exc).__name__) from exc
+    # A source event is already verified. Try both projections independently;
+    # neither secondary failure may undo or replay the recorded event.
+    return _refresh_after_pause(msg)
+
+
+def _refresh_after_pause(msg):
+    results = []
+    failed = []
+    for label, fn in (("Пульт", gantt_sync.sync_summary), ("Гант", gantt_sync.sync)):
+        try:
+            result = fn()
+            results.append(label + (": обновлён" if result["changed"] else ": уже актуален"))
+        except Exception as exc:
+            failed.append(label + ": " + type(exc).__name__)
+    if failed:
+        raise RuntimeError(msg + "; запись в проекте сохранена; " +
+                           "; ".join(results + failed) +
+                           "; требуется сверка, повторять запись не нужно")
+    return msg + "; " + "; ".join(results)

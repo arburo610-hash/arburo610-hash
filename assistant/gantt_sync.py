@@ -74,7 +74,7 @@ def _stage_rows(ws):
         raise ValueError("Отсутствуют строки этапов 1–3")
     return out
 
-def _pauses(ws):
+def _pauses(ws, active_stages=None):
     rows = ws.get_all_values()
     required=("Этап №","Начало паузы","Дата возобновления","Статус","Влияет на прогноз")
     if not rows or not set(required).issubset(rows[0]):
@@ -94,7 +94,10 @@ def _pauses(ws):
         end=_date(get("Дата возобновления")) if state=="Завершена" else datetime.datetime.now(ZoneInfo("Europe/Moscow")).date()+datetime.timedelta(days=1)
         if not start or not end or end<=start:
             raise ValueError("Недопустимый интервал клиентской паузы")
-        output[int(get("Этап №"))].append((start,end))
+        stage = int(get("Этап №"))
+        output[stage].append((start,end))
+        if state == "Активна" and active_stages is not None:
+            active_stages.add(stage)
     return output
 
 def _weeks(ws):
@@ -122,7 +125,7 @@ def _marks(weeks, start, end, pause_intervals=()):
     return ["■" if w<=end and w+datetime.timedelta(days=6)>=start else ""
             for w in weeks]
 
-def _projection(stage, weeks, pause_intervals):
+def _projection(stage, weeks, pause_intervals, active_pause=False):
     def at(k):
         return stage.get(k) or ""
     start,end=(_date(at(k)) for k in ("План: старт","План: завершение"))
@@ -135,7 +138,7 @@ def _projection(stage, weeks, pause_intervals):
         "start":at("План: старт"),"end":at("План: завершение"),
         "actual_start":at("Факт: старт"),"actual_end":at("Факт: завершение"),
         "stage_status":at("Статус этапа"),"work_status":at("Статус выполнения работ"),"advance":at("Аванс"),"act":at("Акт"),
-        "pred_start":at("Прогноз: старт"),"pred_end":at("Прогноз: конец"),
+        "pred_start":at("Прогноз: старт"),"pred_end":"На паузе" if active_pause else at("Прогноз: конец"),
         "paused":paused,
         "plan_marks":_marks(weeks,start,end),
         "pause_marks":_marks(weeks,start,end,pause_intervals) if pause_intervals else [""]*14
@@ -149,7 +152,8 @@ def sync():
         project=client.open_by_key(TEST)
         pult=client.open_by_key(PULT)
         stages=_stage_rows(project.worksheet("02 Этапы"))
-        pauses=_pauses(project.worksheet("Паузы | ТЕСТ"))
+        active_stages = set()
+        pauses=_pauses(project.worksheet("Паузы | ТЕСТ"), active_stages)
         gantt=pult.worksheet("Гант | ТЕСТ")
         dashboard=pult.worksheet("Гант | Дашборд")
         weeks=_weeks(gantt)
@@ -163,7 +167,7 @@ def sync():
         # authored cells; plan/prognosis/fact remain live formulas.
         expected_rows=[]
         for i in (1,2,3):
-            s=_projection(stages[i],weeks,pauses[i])
+            s=_projection(stages[i],weeks,pauses[i],active_pause=i in active_stages)
             src=(list(source_rows[i-1])+[""]*31)[:31]
             proposed=[s["start"],s["end"],s["actual_start"],s["actual_end"],
                       s["stage_status"],s["work_status"] or src[8],s["advance"],s["act"]]

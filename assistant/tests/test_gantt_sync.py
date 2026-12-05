@@ -127,6 +127,27 @@ class GanttSyncTests(unittest.TestCase):
             self.assertFalse(mod.sync_summary()["changed"])
             ws.batch_update.assert_not_called()
 
+    def test_active_pause_retains_explicit_forecast_status(self):
+        ws = MagicMock()
+        ws.get_all_values.return_value = [
+            ["Этап №", "Начало паузы", "Дата возобновления", "Статус", "Влияет на прогноз"],
+            ["1", "10.11.2020", "", "Активна", "Да"],
+            ["2", "10.11.2020", "", "Активна", "Нет"],
+            ["3", "10.11.2020", "13.11.2020", "Завершена", "Да"]
+        ]
+        active = set()
+        pauses = mod._pauses(ws, active)
+        self.assertEqual(active, {1})
+        src = {"План: старт": "03.11.2026", "План: завершение": "24.11.2026",
+               "Прогноз: старт": "03.11.2026", "Прогноз: конец": ""}
+        result = mod._projection(src, self.weeks, pauses[1], active_pause=True)
+        self.assertEqual(result["pred_end"], "На паузе")
+        self.assertEqual(result["end"], "24.11.2026")
+        src["Прогноз: конец"] = "27.11.2026"
+        result = mod._projection(src, self.weeks, [], active_pause=False)
+        self.assertEqual(result["pred_end"], "27.11.2026")
+        self.assertEqual(result["end"], "24.11.2026")
+
     def test_test_only_pult_guard(self):
         with patch.dict(mod.os.environ, {"TEST_PULT_SPREADSHEET_ID": "wrong"}, clear=True):
             with self.assertRaises(PermissionError):
