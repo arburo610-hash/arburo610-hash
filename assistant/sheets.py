@@ -8,25 +8,49 @@ import re
 import time
 
 import gspread
+import contour_config
 
 PULT_ID = os.environ.get("PULT_SPREADSHEET_ID", "1U36B8N-5Su94kX6FSMq4Xmxw7dOngygdSd9Dpi73yjk")
 PULT_SHEET = "Проекты"
 # A test pilot may use a separate read-only Pult view. The exact copy is pinned
 # so an incorrect environment value cannot quietly redirect the assistant.
-PILOT_TEST_PULT_ID = "1a5ZQWEG6EB576NO8XYxXZ2zMTvYY8p4XYSbctQayF6M"
+PILOT_TEST_PULT_ID = contour_config.PILOT.pult_id
+
+
+def _active_contour():
+    """Validate the entire isolated routing configuration, or read-only work mode."""
+    name = os.environ.get("ASSISTANT_CONTOUR", "").strip()
+    configured = os.environ.get("TEST_PULT_SPREADSHEET_ID", "").strip()
+    raw = os.environ.get("TEST_PROJECT_SHEET_OVERRIDES_JSON", "").strip()
+    allow = os.environ.get("PROJECT_UPDATE_TEST_SHEET_IDS", "").strip()
+    if not name and not configured:
+        if raw or allow or os.environ.get("PROJECT_UPDATES_ENABLED", "").lower() == "true" or os.environ.get("PULT_SYNC_ENABLED", "").lower() == "true":
+            raise PermissionError("Разрешения изолированного контура без его Пульта запрещены")
+        return None
+    if not name:
+        name = "pilot"  # compatibility with the pinned pilot environment
+    if configured == PULT_ID:
+        raise PermissionError("Рабочий Пульт не может быть изолированным контуром")
+    try:
+        redirects = json.loads(raw or "{}")
+    except (ValueError, TypeError) as exc:
+        raise PermissionError("Некорректная карта проектов") from exc
+    write_ids = {x.strip() for x in allow.split(",") if x.strip()}
+    return contour_config.validate_contour(name, configured, redirects, write_ids)
 
 
 def _pult_read_id():
-    configured = os.environ.get("TEST_PULT_SPREADSHEET_ID", "").strip()
-    if not configured:
-        return PULT_ID
-    if configured != PILOT_TEST_PULT_ID or configured == PULT_ID:
-        raise PermissionError("Тестовый Пульт указан неверно: чтение рабочего Пульта вместо тестового запрещено")
-    return configured
+    contour = _active_contour()
+    return contour.pult_id if contour else PULT_ID
 
 
 def pult_read_source():
-    return "ТЕСТОВЫЙ Пульт" if _pult_read_id() == PILOT_TEST_PULT_ID else "Рабочий Пульт"
+    contour = _active_contour()
+    if contour is None:
+        return "Рабочий Пульт"
+    # Preserve the non-production marker used by existing brief code until
+    # the dedicated migration label is integrated.
+    return "ТЕСТОВЫЙ Пульт"
 
 # Разделы таблицы проекта: короткое имя -> префикс названия листа
 SECTIONS = {
@@ -91,7 +115,9 @@ def list_projects():
     source_id = _pult_read_id()
     def load():
         ws = _gc().open_by_key(source_id).worksheet(PULT_SHEET)
-        return _rows_as_dicts(ws.get_all_values())
+        # History and explanatory rows below the registry are not projects.
+        rows = _rows_as_dicts(ws.get_all_values())
+        return [r for r in rows if r.get("Проект") and _spreadsheet_id(r.get("Таблица управления"))]
     return _cached(("pult", source_id), load)
 
 
@@ -111,24 +137,25 @@ def find_project(name):
 
 
 def _test_override_id(project):
-    """Redirect a named project to a test copy, without editing the Pult."""
-    raw = os.environ.get("TEST_PROJECT_SHEET_OVERRIDES_JSON", "")
-    if not raw:
+    """Return only the pinned project target and verify its current registry link."""
+    contour = _active_contour()
+    if contour is None:
         return None
-    mapping = json.loads(raw)
-    if not isinstance(mapping, dict):
-        raise ValueError("TEST_PROJECT_SHEET_OVERRIDES_JSON должен быть JSON-объектом")
-    return mapping.get(project.get("Проект", ""))
+    name = project.get("Проект", "")
+    target = contour.projects.get(name)
+    if target is None:
+        return None  # other projects remain readable, not writable
+    linked_id = _spreadsheet_id(project.get("Таблица управления", ""))
+    return contour_config.require_project(contour, name, linked_id, target)
 
 
 def _assert_test_write_allowed(sheet_id):
-    """Pilot writes only: both explicit enablement and a test-copy allowlist."""
-    if os.environ.get("PROJECT_UPDATES_ENABLED", "false").lower() != "true":
-        raise PermissionError("Запись тестового ассистента отключена")
-    allowed = {x.strip() for x in os.environ.get("PROJECT_UPDATE_TEST_SHEET_IDS", "").split(",") if x.strip()}
-    redirects = json.loads(os.environ.get("TEST_PROJECT_SHEET_OVERRIDES_JSON", "{}"))
-    if sheet_id not in allowed or sheet_id not in redirects.values():
-        raise PermissionError("Запись разрешена только в тестовую копию")
+    """Explicit enablement and exact membership in the active contour."""
+    contour = _active_contour()
+    if contour is None or os.environ.get("PROJECT_UPDATES_ENABLED", "false").lower() != "true":
+        raise PermissionError("Запись изолированного ассистента отключена")
+    if sheet_id not in contour.projects.values():
+        raise PermissionError("Запись вне закреплённого контура запрещена")
 
 def _project_sheet(project_name, section):
     """(строка проекта из Пульта, id таблицы проекта, лист раздела)."""
@@ -166,6 +193,8 @@ def append_records(project_name, section, records, id_letter=None):
     """
     project, sheet_id, ws = _project_sheet(project_name, section)
     _assert_test_write_allowed(sheet_id)
+    if _test_override_id(project) != sheet_id:
+        raise PermissionError("Проект не разрешён для записи")
     values = ws.get_all_values()
     header_idx = next(i for i, row in enumerate(values) if sum(1 for c in row if c.strip()) >= 3)
     header = [h.strip() for h in values[header_idx]]
