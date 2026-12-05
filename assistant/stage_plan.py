@@ -10,11 +10,12 @@ import re
 
 from pydantic import BaseModel
 import sheets
+import contour_config
 
 
-PROJECT_ID = "1aHDxoWqo5jVpSIlPb1KsEwjGfnvH-x2ceUI_e6ftflU"
+PROJECT_ID = contour_config.PILOT.projects["ЖК ОСТРОВ"]
 WORKING_PROJECT_ID = "1Uey8MstJ_jbJBriHRTKg5dtnS6pqzvvqSWQYS1oq6C4"
-PULT_ID = "1a5ZQWEG6EB576NO8XYxXZ2zMTvYY8p4XYSbctQayF6M"
+PULT_ID = contour_config.PILOT.pult_id
 PROJECT = "ЖК ОСТРОВ"
 GANTT = "Гант | ТЕСТ"
 STAGES = "02 Этапы"
@@ -47,28 +48,28 @@ def parse_date(value):
 
 
 def _guard():
-    """Hard ID checks and test flags before any project or Gantt write."""
-    if os.environ.get("TEST_PULT_SPREADSHEET_ID", "").strip() != PULT_ID:
-        raise PermissionError("Нужна подтверждённая копия тестового Пульта")
-    if sheets.PULT_ID == PULT_ID or sheets._pult_read_id() != PULT_ID:
-        raise PermissionError("Нельзя использовать рабочий Пульт вместо тестового")
+    """Validate pinned project and Pult before any isolated planning write."""
     if os.environ.get("PROJECT_UPDATES_ENABLED", "").lower() != "true":
-        raise PermissionError("Тестовая запись плановых дат выключена")
+        raise PermissionError("Запись плановых дат выключена")
     if os.environ.get("PULT_SYNC_ENABLED", "").lower() != "true":
-        raise PermissionError("Тестовая синхронизация Ганта выключена")
-    if PROJECT_ID == WORKING_PROJECT_ID:
-        raise PermissionError("Запрещена запись в рабочую таблицу проекта")
+        raise PermissionError("Синхронизация Ганта выключена")
+    contour = sheets._active_contour()
+    if contour is None or sheets._pult_read_id() != contour.pult_id or sheets.PULT_ID == contour.pult_id:
+        raise PermissionError("Нужен закреплённый изолированный Пульт")
+    target = contour.projects.get(PROJECT)
     project = sheets.find_project(PROJECT)
     if not project or project.get("Проект") != PROJECT:
-        raise ValueError("ЖК ОСТРОВ отсутствует в тестовом Пульте")
-    linked_id = sheets._spreadsheet_id(project.get("Таблица управления", ""))
-    if linked_id != PROJECT_ID:
-        raise PermissionError("Ссылка на ЖК ОСТРОВ в тестовом Пульте не ведёт на проверенную тестовую копию")
+        raise PermissionError("ЖК ОСТРОВ отсутствует в изолированном Пульте")
+    contour_config.require_project(
+        contour, PROJECT,
+        sheets._spreadsheet_id(project.get("Таблица управления", "")), target)
+    sheets._assert_test_write_allowed(target)
+    return contour, target
 
 
-def _sheets():
+def _sheets(contour, target):
     client = sheets._gc()
-    return client.open_by_key(PROJECT_ID).worksheet(STAGES), client.open_by_key(PULT_ID).worksheet(GANTT)
+    return client.open_by_key(target).worksheet(STAGES), client.open_by_key(contour.pult_id).worksheet(GANTT)
 
 
 def _stage_row(ws, stage):
@@ -121,8 +122,8 @@ def _gantt_marks(ws, start, end):
 
 
 def missing():
-    _guard()
-    source, _ = _sheets()
+    contour, target = _guard()
+    source, _ = _sheets(contour, target)
     out = []
     for stage in (1, 2, 3):
         _, title, a, b, _, _ = _stage_row(source, stage)
@@ -137,8 +138,8 @@ def draft(stage, first, last):
     start, end = parse_date(first), parse_date(last)
     if start > end:
         raise ValueError("Дата начала позже даты завершения")
-    _guard()
-    source, gantt = _sheets()
+    contour, target = _guard()
+    source, gantt = _sheets(contour, target)
     _, name, old_start, old_end, _, _ = _stage_row(source, stage)
     if first == old_start and last == old_end:
         raise ValueError("Предложенные даты уже записаны")
@@ -147,20 +148,20 @@ def draft(stage, first, last):
         recorded[4] if len(recorded) > 4 else "") != old_end:
         raise ValueError("Гант и исходный проект расходятся по прежним датам. Нужна проверка")
     _gantt_marks(gantt, start, end)
-    return PlanProposal(project=PROJECT, project_id=PROJECT_ID, pult_id=PULT_ID,
+    return PlanProposal(project=PROJECT, project_id=target, pult_id=contour.pult_id,
                         stage=stage, stage_name=name, old_start=old_start, old_end=old_end,
                         new_start=first, new_end=last)
 
 
 def apply(proposal):
-    _guard()
-    if (proposal.project != PROJECT or proposal.project_id != PROJECT_ID
-            or proposal.pult_id != PULT_ID or proposal.stage not in (1, 2, 3)):
-        raise PermissionError("Предложение не относится к тестовому ЖК ОСТРОВ")
+    contour, target = _guard()
+    if (proposal.project != PROJECT or proposal.project_id != target
+            or proposal.pult_id != contour.pult_id or proposal.stage not in (1, 2, 3)):
+        raise PermissionError("Предложение не относится к текущему изолированному контуру ЖК ОСТРОВ")
     first, last = parse_date(proposal.new_start), parse_date(proposal.new_end)
     if first > last:
         raise ValueError("Дата начала позже окончания")
-    source, gantt = _sheets()
+    source, gantt = _sheets(contour, target)
     row, name, old_start, old_end, col_a, col_b = _stage_row(source, proposal.stage)
     if ((name, old_start, old_end) != (proposal.stage_name, proposal.old_start, proposal.old_end)
             or (col_a, col_b) != (3, 4)):
@@ -189,15 +190,15 @@ def apply(proposal):
     if view[3:5] != [proposal.new_start, proposal.new_end] or view[13:27] != marks:
         raise RuntimeError("Изменённый тестовый Гант требует проверки. Не подтверждать повторно")
 
-    journal = sheets._gc().open_by_key(PROJECT_ID).worksheet(HISTORY)
+    journal = sheets._gc().open_by_key(target).worksheet(HISTORY)
     stamp = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=3))).strftime("%d.%m.%Y %H:%M")
     journal.append_row(
         [stamp, proposal.stage, name, old_start, old_end,
          proposal.new_start, proposal.new_end,
          "Изменение внутреннего плана" if old_start or old_end else "Новый внутренний план",
-         "Подтверждено пользователем в тестовом Telegram. Не означает подписания соглашения, аванса, акта или фактического начала."],
+         f"Подтверждено пользователем в Telegram ({contour.name}). Не означает подписания соглашения, аванса, акта или фактического начала."],
         value_input_option="RAW"
     )
     sheets._cache.clear()
     return (f"ЖК ОСТРОВ: этап {proposal.stage}, план {proposal.new_start} — "
-            f"{proposal.new_end}; тестовый Гант и история обновлены")
+            f"{proposal.new_end}; Гант и история контура {contour.name} обновлены")
