@@ -350,7 +350,8 @@ class SpokenReportCommandTests(unittest.IsolatedAsyncioTestCase):
         module = ast.Module(body=[n for n in ast.parse(source).body
                                   if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                                   and n.name in names], type_ignores=[])
-        self.ns = {"re": re, "allowed": lambda update: True}
+        self.ns = {"re": re, "allowed": lambda update: True,
+                   "Update": object, "ContextTypes": SimpleNamespace(DEFAULT_TYPE=object)}
         exec(compile(module, "assistant_bot.py", "exec"), self.ns)
 
     def test_strict_commands(self):
