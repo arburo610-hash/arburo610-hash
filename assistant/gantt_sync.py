@@ -58,11 +58,13 @@ def _guard(project_name=PROJECT):
         sheets._spreadsheet_id(project.get("Таблица управления", "")), target)
     return contour, target
 
-def _stage_rows(ws):
+def _stage_rows(ws, require_forecast=True):
     values = ws.get_all_values()
     required = ("№","Этап","План: старт","План: завершение","Факт: старт",
-                "Факт: завершение","Статус этапа","Аванс","Акт",
-                "Прогноз: старт","Прогноз: конец","Паузы, раб. дни")
+                "Факт: завершение","Статус этапа","Аванс","Акт")
+    forecast = ("Прогноз: старт","Прогноз: конец","Паузы, раб. дни")
+    if require_forecast:
+        required += forecast
     if not values or not set(required).issubset(values[0]):
         raise ValueError("Изменены заголовки тестового листа этапов")
     columns = {h:i for i,h in enumerate(values[0])}
@@ -77,11 +79,11 @@ def _stage_rows(ws):
         if stage in out:
             raise ValueError("Повторный номер этапа")
         out[stage] = {key:val(key) for key in required}
-        for optional in ("Статус выполнения работ", "Статус документооборота"):
+        for optional in ("Статус выполнения работ", "Статус документооборота") + forecast:
             if optional in columns:
                 out[stage][optional] = val(optional)
         for key in ("План: старт","План: завершение","Факт: старт","Факт: завершение","Прогноз: старт","Прогноз: конец"):
-            _date(out[stage][key])
+            _date(out[stage].get(key, ""))
     if set(out)!={1,2,3}:
         raise ValueError("Отсутствуют строки этапов 1–3")
     return out
@@ -231,6 +233,60 @@ def sync():
                 raise RuntimeError(f"Синхронизация не подтверждена: {ws.title} {address}")
         sheets._cache.clear()
         return {"changed":True,"writes":len(expected_rows)}
+
+def sync_mod_gantt():
+    """Refresh only MOD's derived rows; no assumed forecast or pause history."""
+    with _LOCK:
+        contour, target = _guard(MOD_PROJECT)
+        client = sheets._gc()
+        project = client.open_by_key(target)
+        gantt = client.open_by_key(contour.pult_id).worksheet("Гант | ТЕСТ")
+        stages = _stage_rows(project.worksheet("02 Этапы"), require_forecast=False)
+        weeks = _weeks(gantt)
+        header = gantt.get("A3:M3")
+        expected_header = ["Проект", "№", "Этап из таблицы", "План: старт",
+                           "План: финиш", "Факт: старт", "Факт: финиш",
+                           "Статус этапа", "Статус работ", "Аванс", "Акт", "Даты", "Источник"]
+        if header != [expected_header]:
+            raise ValueError("Изменены заголовки Ганта")
+        rows = gantt.get("A4:AE6", value_render_option="FORMATTED_VALUE")
+        if len(rows) != 3:
+            raise ValueError("Нет трёх строк МОД в Ганте")
+        links = gantt.get("M4:M6", value_render_option="FORMULA")
+        if len(links) != 3 or any(len(r) != 1 or target not in r[0] for r in links):
+            raise PermissionError("Источники Ганта МОД не соответствуют контуру")
+        changes = []
+        for i, row in enumerate(rows, 1):
+            if row[:3] != [MOD_PROJECT, str(i), stages[i]["Этап"]]:
+                raise ValueError("Не совпадают строки этапов МОД")
+            n = i + 3
+            p = _projection(stages[i], weeks, [])
+            status = ("Период задан" if p["start"] and p["end"] else
+                      "Только начало; срок требует сверки" if p["start"] else
+                      "Только завершение" if p["end"] else "Нет плановых дат")
+            desired = [p["start"], p["end"], p["actual_start"], p["actual_end"],
+                       p["stage_status"], p["work_status"], p["advance"], p["act"], status]
+            current = (row + [""] * 31)[:31]
+            for address, values, old in ((f"D{n}:L{n}", desired, current[3:12]),
+                                        (f"N{n}:AA{n}", p["plan_marks"], current[13:27])):
+                if old != values:
+                    formulas = gantt.get(address, value_render_option="FORMULA")
+                    if any(str(v).startswith("=") for r in formulas for v in r):
+                        raise ValueError("Перезапись формул Ганта запрещена")
+                    changes.append({"range": address, "values": [values]})
+        if not changes:
+            return {"changed": False, "writes": 0}
+        if gantt.get("A4:AE6", value_render_option="FORMATTED_VALUE") != rows:
+            raise RuntimeError("Строки Ганта изменились; повторить сверку")
+        gantt.batch_update([dict(c) for c in changes], value_input_option="USER_ENTERED")
+        for c in changes:
+            observed = gantt.get(c["range"], value_render_option="FORMATTED_VALUE")
+            actual = ((observed[0] if observed else []) + [""] * len(c["values"][0]))[:len(c["values"][0])]
+            if actual != c["values"][0]:
+                raise RuntimeError("Синхронизация Ганта МОД не подтверждена")
+        sheets._cache.clear()
+        return {"changed": True, "writes": len(changes)}
+
 
 def _last_confirmed_report_date(ws, source_name="Подтверждённое сообщение в тестовом Telegram"):
     """Use only dated, confirmed test Telegram change records, not poll time."""
