@@ -27,6 +27,43 @@ def record(name, target):
     return {"Проект": name, "Таблица управления": "https://docs.google.com/spreadsheets/d/" + target + "/edit"}
 
 
+class RequestPacingTests(unittest.TestCase):
+    def test_sliding_limits_and_independent_buckets(self):
+        from collections import deque
+        clock = [0.0]
+        def sleep(delay):
+            clock[0] += delay
+        with patch.object(s, "_read_requests", deque()), patch.object(s, "_write_requests", deque()), \
+             patch.object(s.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(s.time, "sleep", side_effect=sleep) as sleeper:
+            for _ in range(35):
+                s._pace_request("get")
+            for _ in range(30):
+                s._pace_request("post")
+            sleeper.assert_not_called()
+            s._pace_request("get")
+            self.assertEqual(clock[0], 60.0)
+            s._pace_request("post")
+            self.assertEqual(clock[0], 60.0)
+            self.assertEqual(len(s._read_requests), 1)
+            self.assertEqual(len(s._write_requests), 1)
+
+    def test_client_wrapper_does_not_retry_write(self):
+        client = MagicMock()
+        original = client.http_client.request
+        original.side_effect = RuntimeError("request failed")
+        with patch.dict(s.os.environ, {"GOOGLE_SERVICE_ACCOUNT_JSON": "{}"}, clear=True), \
+             patch.object(s, "_client", None), \
+             patch.object(s.gspread, "service_account_from_dict", return_value=client, create=True), \
+             patch.object(s, "_pace_request") as pace:
+            self.assertIs(s._gc(), client)
+            self.assertIs(s._gc(), client)
+            with self.assertRaises(RuntimeError):
+                client.http_client.request("post", "endpoint", json={"data": []})
+            original.assert_called_once_with("post", "endpoint", json={"data": []})
+            pace.assert_called_once_with("post")
+
+
 class SheetsContourTests(unittest.TestCase):
     def test_exact_profiles_and_legacy_pilot(self):
         for profile in (c.PILOT, c.MIGRATION):
