@@ -51,6 +51,39 @@ TZ = ZoneInfo("Europe/Moscow")
 HISTORY_TURNS = 10  # сколько последних реплик помнить в диалоге
 PHOTO_COMMENT_WINDOW = 5 * 60  # голосовое в течение 5 минут после фото считается подписью к ним
 MAX_TOOL_ROUNDS = 12
+# Telegram handlers are sequential; this lock coordinates their Sheets work
+# with independent JobQueue workers. No lock is held during quota backoff.
+_SHEETS_OPERATION = asyncio.Lock()
+_FOREGROUND_WAITERS = 0
+
+
+async def foreground_sheets(fn, *args):
+    global _FOREGROUND_WAITERS
+    _FOREGROUND_WAITERS += 1
+    try:
+        async with _SHEETS_OPERATION:
+            # Keep the operation lock until the worker really finishes, even
+            # if the calling coroutine is cancelled. Never replay a write.
+            worker = asyncio.create_task(asyncio.to_thread(fn, *args))
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                await worker
+                raise
+    finally:
+        _FOREGROUND_WAITERS -= 1
+
+
+async def background_sheets(fn):
+    while _FOREGROUND_WAITERS:
+        await asyncio.sleep(0.25)
+    async with _SHEETS_OPERATION:
+        worker = asyncio.create_task(asyncio.to_thread(fn))
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            await worker
+            raise
 
 
 SYSTEM_PROMPT = """Ты — личный бизнес-ассистент Анастасии Рожковой, дизайнера интерьеров (полный цикл жилого интерьера, ведёт проекты лично; в работе ArchiCAD, 3ds Max, Photoshop).
@@ -456,7 +489,7 @@ async def brief(update: Update, context: ContextTypes.DEFAULT_TYPE, route="comma
         "Сверяю текущие этапы, задачи и ожидания. Бриф формируется только по данным таблиц."
     )
     try:
-        answer = await asyncio.to_thread(compile_verified_brief)
+        answer = await foreground_sheets(compile_verified_brief)
     except Exception:
         log.exception("Manual management brief failed")
         await update.message.reply_text(
@@ -540,9 +573,7 @@ async def prepare_project_report(update, context, project, facts):
     phase = "чтение Google Sheets"
     started = time.monotonic()
     try:
-        current = await asyncio.wait_for(
-            asyncio.to_thread(project_updates.context_for, project), timeout=90
-        )
+        current = await foreground_sheets(project_updates.context_for, project)
         log.info("Project report context loaded in %.1fs", time.monotonic() - started)
         phase = "анализ OpenAI"
         started = time.monotonic()
@@ -923,7 +954,7 @@ async def plan_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         proposal = stage_plan.PlanProposal.model_validate_json(saved["proposal_json"])
-        result = await asyncio.to_thread(stage_plan.apply, proposal)
+        result = await foreground_sheets(stage_plan.apply, proposal)
         await asyncio.to_thread(update_state.save, key, "applied", detail=result)
         await query.edit_message_text("Подтверждено Google Sheets: " + result)
     except Exception as exc:
@@ -1054,7 +1085,7 @@ async def pause_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         proposal = pause_actions.PauseProposal.model_validate_json(saved["proposal_json"])
-        result = await asyncio.to_thread(pause_actions.apply, proposal)
+        result = await foreground_sheets(pause_actions.apply, proposal)
         await asyncio.to_thread(update_state.save, key, "applied", detail=result)
         await query.edit_message_text("ТЕСТ · " + result)
     except Exception as exc:
@@ -1100,7 +1131,7 @@ async def gantt_sync_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Формат: /синхр_гант МОД или /синхр_гант ОСТРОВ")
         return
     try:
-        result = await asyncio.wait_for(asyncio.to_thread(targets[project]), timeout=85)
+        result = await foreground_sheets(targets[project])
         if result["changed"]:
             msg = f"Гант изолированного контура обновлён из таблицы ЖК {project.upper()}. Обновлено диапазонов: {result['writes']}."
         else:
@@ -1115,7 +1146,7 @@ async def refresh_projection(fn):
     """Retry only deterministic projections on HTTP 429, never source writes."""
     for attempt in range(3):
         try:
-            return await asyncio.to_thread(fn)
+            return await background_sheets(fn)
         except Exception as exc:
             if getattr(getattr(exc, "response", None), "status_code", None) != 429 or attempt == 2:
                 raise
@@ -1146,7 +1177,7 @@ async def pult_sync_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Формат: /синхр_пульт МОД или /синхр_пульт ОСТРОВ")
         return
     try:
-        result = await asyncio.to_thread(targets[args])
+        result = await foreground_sheets(targets[args])
         await update.message.reply_text("Тестовый Пульт обновлён." if result["changed"] else "Тестовый Пульт уже актуален.")
     except Exception as exc:
         log.exception("Manual test Pult refresh failed")
@@ -1221,7 +1252,7 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
         return
     try:
         proposal = project_updates.Proposal.model_validate_json(saved["proposal_json"])
-        changed = await asyncio.to_thread(project_updates.apply, proposal)
+        changed = await foreground_sheets(project_updates.apply, proposal)
         await asyncio.to_thread(update_state.save, request_key, "applied", detail=", ".join(changed))
     except Exception as e:
         log.exception("project update apply failed")
@@ -1849,7 +1880,7 @@ def main():
 
     # Pilot-only projection refresh every 15 minutes. Refuses production IDs.
     if sheets._active_contour() is not None and os.environ.get("PULT_SYNC_ENABLED", "").lower() == "true":
-        app.job_queue.run_repeating(scheduled_gantt_sync, interval=900, first=120)
+        app.job_queue.run_repeating(scheduled_gantt_sync, interval=900, first=120, job_kwargs={"max_instances": 1, "coalesce": True})
 
     threading.Thread(target=media.preload, daemon=True).start()
     photo_server.start()
