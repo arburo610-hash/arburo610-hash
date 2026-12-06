@@ -170,6 +170,45 @@ class BriefSnapshotTests(unittest.TestCase):
                           "Срок": "01.10.2026"})
         self.assertIn("ожидание", stale_wait["Категория для брифа"])
 
+    def test_live_mod_and_ostrov_blocked_candidates(self):
+        today = __import__("datetime").date(2026, 12, 6)
+        mod_stages = [{"№": "1", "Статус выполнения работ": "Работы выполнены",
+                       "Блокер / примечание": "В связи с возможной сменой квартиры дальнейшая работа зависит от выбора нового объекта заказчиком и согласования новых условий сотрудничества."}]
+        ost_stages = [{"№": "1", "Статус этапа": "Не начат", "Аванс": "Не получен"}]
+        def make_task(id, stage, title, dep, stages):
+            return brief_snapshot._annotate_task({
+                "ID": id, "Этап": stage, "Задача": title,
+                "Ответственный": "Я", "Статус": "Не начата",
+                "Зависит от / ожидаем": dep}, today, stages)
+        mod_tasks = [
+            make_task("MOD-T-009", "Этап 3", "Перед началом этапа 3 выполнить дозамеры помещений",
+                      "Доступ в квартиру / получение ключей", mod_stages),
+            make_task("MOD-TEST", "Этап 2", "Проработать эскизы", "", mod_stages)]
+        ost_tasks = [
+            make_task("OST-T-004", "Подготовка к этапу 1", "Создать файл проекта в ArchiCAD",
+                      "Исходные обмеры / имеющиеся планы", ost_stages),
+            make_task("OST-TEST", "Этап 1", "Разработать планировку", "", ost_stages)]
+        def project(name, status, stages, tasks):
+            return {"проект": name, "сведения_пульта": {"Статус": status},
+                    "разделы": {k: {"состояние": "доступен", "записи": v}
+                                for k, v in (("этапы", stages), ("задачи", tasks), ("вопросы", []))}}
+        result = brief_snapshot.select_brief({"проекты": [
+            project("ЖК МОД", "В работе", mod_stages, mod_tasks),
+            project("ЖК ОСТРОВ", "Ожидание подписания и оплаты", ost_stages, ost_tasks)]})
+        for row in result["активные"]:
+            self.assertEqual(row["мои кандидаты"], [])
+            self.assertEqual(len(row["условные действия"]), 2)
+            self.assertTrue(row["условие дальнейшей работы"])
+        self.assertEqual(result["фокус (кандидаты или сверка, не план дня)"], [])
+        self.assertEqual(result["назначено на сегодня в проверенной выборке"], 0)
+
+    def test_closed_without_resolution_excluded(self):
+        rows, count = brief_snapshot._meaningful_rows({"записи": [
+            {"ID": "Q1", "Статус": "Закрыт без решения"},
+            {"ID": "Q2", "Статус": "Открыт"}]}, "вопросы", 35)
+        self.assertEqual(count, 1)
+        self.assertEqual(rows[0]["ID"], "Q2")
+
     def test_completed_project_not_queried(self):
         with patch.object(brief_snapshot.sheets, "list_projects", return_value=[
             {"Проект": "ЖК Талисман", "Статус": "Завершён"}
