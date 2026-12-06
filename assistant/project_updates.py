@@ -35,12 +35,20 @@ class NewTask(BaseModel):
     reason: str = ""
 
 
+class NewDecision(BaseModel):
+    stage: Literal["1. ТЗ и планировка", "2. Стилистическая концепция", "3. Рабочая документация", "Вне этапа"]
+    topic: str
+    content: str
+    evidence: str
+
+
 class Proposal(BaseModel):
     project: str
     summary: str
     patches: list[Patch] = Field(default_factory=list, max_length=12)
     unresolved: list[str] = Field(default_factory=list)
     new_tasks: list[NewTask] = Field(default_factory=list, max_length=6)
+    new_decisions: list[NewDecision] = Field(default_factory=list, max_length=6)
     project_id: str = ""
     pult_id: str = ""
     source_message: str = ""
@@ -343,6 +351,37 @@ def question_evidence(patch, source):
     return False
 
 
+def decision_evidence(decision, source):
+    q = decision.evidence.strip()
+    if not q or not _quote_matches(q, source) or not completion_evidence(q, source):
+        return False
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", source.strip())
+    if not any(x.strip().rstrip(".!").casefold() == q.rstrip(".!").casefold() for x in sentences):
+        return False
+    norm = q.casefold().replace("ё", "е")
+    return bool(re.search(r"\b(?:согласова[лн]|утверди[лн]|утвержден|приня[лт])(?:а|о|и|ы)?\b", norm))
+
+
+def decision_key(value):
+    return " ".join(re.findall(r"\w+", value.casefold().replace("ё", "е")))
+
+
+def inspect_new_decision(decision, source, records):
+    if not decision_evidence(decision, source):
+        raise ValueError("Нет явного подтверждения согласованного решения")
+    for value in (decision.topic, decision.content):
+        if not value.strip() or value.lstrip().startswith("="):
+            raise ValueError("Пустое поле или формула в решении")
+    if len(decision.topic) > 180 or len(decision.content) > 1500:
+        raise ValueError("Слишком длинная запись решения")
+    if not _quote_matches(decision.content, decision.evidence):
+        raise ValueError("Содержание решения должно быть дословным фрагментом подтверждения")
+    for record in records:
+        if (decision_key(record.get("Тема", "")) == decision_key(decision.topic)
+                or decision_key(record.get("Решение / изменение", "")) == decision_key(decision.content)):
+            raise ValueError("Похожее решение уже записано; изменение требует отдельной процедуры")
+
+
 def prepare(proposal: Proposal, source_message: str = ""):
     """Keep independently safe edits; turn forbidden/conflicting edits into review items.
 
@@ -422,16 +461,27 @@ def prepare(proposal: Proposal, source_message: str = ""):
         seen.add(title)
         unique_tasks.append(task)
     proposal.new_tasks = unique_tasks
+    records = sheets._rows_as_dicts(snapshot[2]["решения"])
+    decisions = []
+    for decision in proposal.new_decisions:
+        try:
+            inspect_new_decision(decision, source_message, records)
+        except ValueError as exc:
+            rejected.append(f"Решение «{decision.topic}»: {exc}")
+            continue
+        decisions.append(decision)
+        records.append({"Тема": decision.topic, "Решение / изменение": decision.content})
+    proposal.new_decisions = decisions
     proposal.unresolved.extend(rejected)
     proposal.unchanged = unchanged
-    if not accepted and not unique_tasks and not proposal.unresolved:
+    if not accepted and not unique_tasks and not decisions and not proposal.unresolved:
         proposal.summary = "Новых изменений не обнаружено. Актуальные сведения сохраняются."
     return proposal
 
 
 def validate(proposal: Proposal):
     _check_proposal_target(proposal)
-    if not proposal.patches and not proposal.new_tasks:
+    if not proposal.patches and not proposal.new_tasks and not proposal.new_decisions:
         raise ValueError("Нет конкретных изменений для записи")
     snapshot = _snapshot(proposal.project)
     completion_quotes = [patch.evidence for patch in proposal.patches
@@ -452,6 +502,10 @@ def validate(proposal: Proposal):
         if task.dependency and not grounded_dependency(task.dependency, task.dependency_evidence, proposal.source_message):
             raise ValueError("Нет подтверждённого основания зависимости новой задачи")
         inspect_new_task(proposal.project, task, snapshot)
+    records = sheets._rows_as_dicts(snapshot[2]["решения"])
+    for decision in proposal.new_decisions:
+        inspect_new_decision(decision, proposal.source_message, records)
+        records.append({"Тема": decision.topic, "Решение / изменение": decision.content})
     return True
 
 
@@ -497,6 +551,30 @@ def apply(proposal: Proposal):
                 "Частичное обновление: " + (", ".join(changed) or "ничего") +
                 ". Ошибка новой задачи: " + str(exc) + ". Не повторяй автоматически."
             ) from exc
+    for decision in proposal.new_decisions:
+        try:
+            _check_proposal_target(proposal)
+            records = sheets._rows_as_dicts(_snapshot(proposal.project)[2]["решения"])
+            inspect_new_decision(decision, proposal.source_message, records)
+            record = {
+                "Дата": datetime.datetime.now(ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y"),
+                "Этап": decision.stage, "Тип записи": "Решение",
+                "Тема": decision.topic, "Решение / изменение": decision.content,
+                "Статус записи": "Актуально",
+                "Источник / ссылка": "Подтверждённый отчёт: " + decision.evidence,
+            }
+            ids = sheets.append_records(proposal.project, "решения", [record], id_letter="R")
+            if len(ids) != 1:
+                raise RuntimeError("Не получен ID решения")
+            observed = sheets._rows_as_dicts(_snapshot(proposal.project)[2]["решения"])
+            matches = [r for r in observed if r.get("ID") == ids[0]]
+            if len(matches) != 1 or any(matches[0].get(k) != v for k, v in record.items()):
+                raise RuntimeError("Запись решения не подтверждена")
+            changed.append(f"Новое решение {ids[0]}")
+            log_items.append(f"Добавлено решение {ids[0]}: {decision.content}")
+        except Exception as exc:
+            raise RuntimeError("Запись решения требует сверки. Не повторяй автоматически. "
+                               + str(exc) + "; предыдущие изменения: " + ", ".join(changed)) from exc
     if log_items:
         try:
             _check_proposal_target(proposal)
