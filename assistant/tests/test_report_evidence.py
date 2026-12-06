@@ -264,5 +264,49 @@ class ReportEvidenceTests(unittest.TestCase):
     def test_negated_completion(self):
         self.assertFalse(completion("не передала планировку", "не передала планировку"))
 
+class SpokenReportCommandTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        source = (pathlib.Path(__file__).resolve().parents[1] / "assistant_bot.py").read_text(encoding="utf-8")
+        names = {"spoken_report_command", "handle_spoken_report_command"}
+        module = ast.Module(body=[n for n in ast.parse(source).body
+                                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                                  and n.name in names], type_ignores=[])
+        self.ns = {"re": re, "allowed": lambda update: True}
+        exec(compile(module, "assistant_bot.py", "exec"), self.ns)
+
+    def test_strict_commands(self):
+        parse = self.ns["spoken_report_command"]
+        for phrase, target in (("Обновить проект МОД.", "МОД"),
+                               ("Начать отчёт по ЖК Острову", "ОСТРОВ"),
+                               ("Обновить ОСТРОВ!", "ОСТРОВ")):
+            self.assertEqual(parse(phrase), ("start", target))
+        self.assertEqual(parse("Отмена отчёта."), ("cancel", ""))
+        for phrase in ("Отчёт МОД", "Что сейчас по МОД?", "Дай сводку по всем проектам",
+                       "Нужно обновить проект МОД после согласования",
+                       "Обновить проект МОД. Планировка согласована.",
+                       "Обновить проект Гранат", "Не обновлять проект МОД"):
+            self.assertIsNone(parse(phrase), phrase)
+
+    async def test_report_mode_routing(self):
+        from unittest.mock import AsyncMock
+        handle = self.ns["handle_spoken_report_command"]
+        update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+        context = SimpleNamespace(chat_data={})
+        self.assertTrue(await handle(update, context, "Обновить проект МОД"))
+        self.assertEqual(context.chat_data["report_project"], "МОД")
+        self.assertTrue(await handle(update, context, "Обновить проект ОСТРОВ"))
+        self.assertEqual(context.chat_data["report_project"], "МОД")
+        self.assertFalse(await handle(update, context, "Заказчица согласовала планировку."))
+        self.assertTrue(await handle(update, context, "Отмена отчёта"))
+        self.assertNotIn("report_project", context.chat_data)
+        context.chat_data["visit"] = True
+        self.assertFalse(await handle(update, context, "Обновить проект МОД"))
+        self.assertNotIn("report_project", context.chat_data)
+        context.chat_data.clear()
+        self.ns["allowed"] = lambda update: False
+        self.assertFalse(await handle(update, context, "Обновить проект МОД"))
+        self.assertNotIn("report_project", context.chat_data)
+
+
 if __name__ == "__main__":
     unittest.main()
