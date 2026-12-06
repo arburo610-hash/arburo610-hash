@@ -101,6 +101,8 @@ class GanttSyncTests(unittest.TestCase):
             ["Дата", "Тип", "Источник"],
             ["05.12.2026", "Изменение", "Подтверждённое сообщение в тестовом Telegram"]
         ]
+        book.values_batch_get.side_effect = lambda *args, **kwargs: {"valueRanges": [
+            {"values": panel.get.return_value}, {"values": journal.get_all_values.return_value}]}
         headers = ["Проект","Статус","Текущий этап / период","Ближайший срок",
                    "Активные задачи","В ожидании","Блокеры","Актуальные решения",
                    "Таблица управления","В общем брифе","Последнее обновление"]
@@ -176,6 +178,8 @@ class GanttSyncTests(unittest.TestCase):
             ["План завершения этапа", "Не задан", "", "Актуальные решения", "20"]
         ]
         journal.get_all_values.return_value = [["Дата", "Тип", "Источник"]]
+        book.values_batch_get.side_effect = lambda *args, **kwargs: {"valueRanges": [
+            {"values": panel.get.return_value}, {"values": journal.get_all_values.return_value}]}
         headers = ["Проект","Статус","Текущий этап / период","Ближайший срок",
                    "Активные задачи","В ожидании","Блокеры","Актуальные решения","Таблица управления",
                    "В общем брифе","Последнее обновление"]
@@ -197,8 +201,12 @@ class GanttSyncTests(unittest.TestCase):
             ws.batch_update.assert_called_once_with([{"range": "B3:H3", "values": [expected]}], raw=True)
             row[1:8] = [str(v) for v in expected]
             ws.batch_update.reset_mock()
+            ws.get.reset_mock()
             self.assertFalse(mod.sync_mod_summary()["changed"])
             ws.batch_update.assert_not_called()
+            ws.get.assert_called_once_with("A1:K30", value_render_option="FORMATTED_VALUE")
+            self.assertEqual(book.values_batch_get.call_count, 2)
+            book.worksheet.assert_not_called()
 
     def test_migration_guard_checks_exact_target(self):
         profile = contour_config.MIGRATION
