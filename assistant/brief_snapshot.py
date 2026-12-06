@@ -49,7 +49,7 @@ def _parse_due_window(value):
     return None
 
 
-BRIEF_VERSION = "БРИФ v3 | Проверенный снимок"
+BRIEF_VERSION = "БРИФ v4 | Проверенный снимок"
 
 
 def is_brief_request(text):
@@ -348,6 +348,75 @@ def select_brief(snapshot):
     result["неполные источники"] = incomplete
     result["события"] = snapshot.get("события", [])[:5]
     return result
+
+
+def render_brief(snapshot):
+    """Render the classified snapshot directly; no model may promote a task."""
+    if not snapshot or not snapshot.get("проекты"):
+        raise ValueError("Нет доступного Пульта")
+    data = select_brief(snapshot)
+    lines = ["Бриф по состоянию на " + str(data.get("дата") or "дата не указана"),
+             "Назначено на сегодня в проверенной выборке: " +
+             str(data["назначено на сегодня в проверенной выборке"]),
+             "Кандидаты не являются утверждённым планом дня."]
+    def task_line(task, dependency=False):
+        result = "• " + str(task.get("ID", "")) + " — " + str(task.get("Задача", ""))
+        if dependency:
+            condition = task.get("Зависит от / ожидаем")
+            if condition:
+                result += " | Условие: " + str(condition)
+        if task.get("Срок"):
+            result += " | Срок в таблице: " + str(task["Срок"])
+        if task.get("Ответственный"):
+            result += " | Ответственный: " + str(task["Ответственный"])
+        return result
+    for p in data["активные"]:
+        lines += ["", p["проект"] + " — " + p["статус"],
+                  "Источник: " + str(p.get("источник") or "не указан")]
+        gate = p["условие дальнейшей работы"]
+        if gate:
+            lines.append("Условие продолжения: " + gate)
+        unavailable = p["недоступные разделы"]
+        if unavailable:
+            lines.append("Недоступно: " + ", ".join(unavailable))
+        if p["неполная выборка"]:
+            lines.append("Выборка ограничена.")
+        candidates = p["мои кандидаты"] if not unavailable and not p["неполная выборка"] else []
+        lines.append("Мои кандидаты (проверить актуальность):")
+        lines.extend(task_line(t) for t in candidates)
+        if not candidates:
+            lines.append("• Не выделены в проверенной выборке.")
+        lines.append("Ожидания / условия — не запускать без проверки:")
+        lines.extend(task_line(t, True) for t in p["условные действия"])
+        lines.extend(task_line(t, True) for t in p["другие ответственные"])
+        for q in p["ожидания и вопросы"]:
+            line = "• " + str(q.get("ID", "")) + " — " + str(q.get("Вопрос", ""))
+            if q.get("Кто отвечает"):
+                line += " | Кто отвечает: " + str(q["Кто отвечает"])
+            if q.get("Блокирует этап") == "Да":
+                line += " | Блокирует этап"
+            lines.append(line)
+        if not (p["условные действия"] or p["другие ответственные"] or p["ожидания и вопросы"]):
+            lines.append("• Не выделены в проверенной выборке.")
+        lines.append("Сверка — только проверить актуальность, не выполнять:")
+        lines.extend(task_line(t) for t in p["сверка (только проверить, не исполнять)"])
+        lines.append("Всего задач на сверку в выборке: " + str(p["всего задач на сверку в выборке"]))
+        lines.append("Этапы / документы / оплата:")
+        for stage in p["этапы"]:
+            details = ["Этап " + str(stage.get("№", ""))]
+            for key in ("Статус выполнения работ", "Статус этапа", "Статус документооборота", "Аванс", "Акт"):
+                if stage.get(key):
+                    details.append(key + ": " + str(stage[key]))
+            lines.append("• " + "; ".join(details))
+    lines += ["", "События:"]
+    if data["ошибки"]:
+        lines.extend(str(e) for e in data["ошибки"])
+    elif not data["события"]:
+        lines.append("Нет записей в выборке.")
+    else:
+        lines.extend(str(e) for e in data["события"])
+    lines.append("Архив: " + (", ".join(p["проект"] for p in data["архив"]) or "нет в выборке"))
+    return mark_verified_brief("\n".join(lines), snapshot)
 
 
 def prompt(snapshot):
