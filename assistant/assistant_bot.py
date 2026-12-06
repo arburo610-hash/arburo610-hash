@@ -550,7 +550,7 @@ async def prepare_project_report(update, context, project, facts):
         started = time.monotonic()
         instruction = (
             "Ты готовишь ТОЛЬКО проект точечных правок Google Sheets. "
-            "Используй название проекта и ТОЛЬКО существующие ID задач/этапов. "
+            "Используй название проекта и ТОЛЬКО существующие ID задач/этапов/вопросов. "
             "Новые задачи предложи в new_tasks. Не удаляй строки, не меняй суммы, даты, авансы, акты, "
             "не выдавай выполнение работ за документальное закрытие. "
             "Не заменяй утверждённые клиентом решения. "
@@ -597,7 +597,12 @@ async def prepare_project_report(update, context, project, facts):
             "Для обычных точечных правок выбирай только столбцы: в этапах — "
             "«Блокер / примечание», «Следующий шаг», «Статус выполнения работ», " 
             "«Статус документооборота»; в задачах — «Статус», "
-            "«Следующий шаг», «Зависит от / ожидаем». "
+            "«Следующий шаг», «Зависит от / ожидаем»; в вопросах — только «Статус». "
+            "Для существующего открытого вопроса предложи «Решён» лишь при явно подтверждённом конкретном ответе, "
+            "«Ожидаем» при прямо указанном ожидании ответа, «Закрыт без решения» при явно установленной потере актуальности. "
+            "В evidence приведи дословное полное предложение из нового отчёта, а в reason объясни связь с конкретным вопросом. "
+            "Не закрывай вопросы только по факту окончания этапа или возможной смены квартиры. "
+            "Не изменяй закрытые вопросы и не меняй реестр решений; предложения по новым решениям пока выноси в unresolved. "
             "НЕ предлагай изменения статуса этапа, акта, аванса, дат или согласований "
             "как обычную правку: такие события опиши отдельно в unresolved "
             "как требующие специального подтверждения и отдельного механизма. "
@@ -690,10 +695,11 @@ async def prepare_project_report(update, context, project, facts):
         return
 
     task_titles = {x.get("ID"): x.get("Задача", "") for x in current.get("задачи", [])}
+    question_titles = {x.get("ID"): x.get("Вопрос", "") for x in current.get("вопросы", [])}
     lines = ["Предложение для " + parsed.project + ":", parsed.summary]
     for i, patch in enumerate(parsed.patches, 1):
         lines.append(
-            f"{i}. {patch.section} #{patch.record_id} {task_titles.get(patch.record_id, '') if patch.section == 'задачи' else ''} — {patch.column}: "
+            f"{i}. {patch.section} #{patch.record_id} {task_titles.get(patch.record_id, '') if patch.section == 'задачи' else question_titles.get(patch.record_id, '') if patch.section == 'вопросы' else ''} — {patch.column}: "
             f"«{patch.expected}» → «{patch.value}»"
             + (f" ({patch.reason})" if patch.reason else "")
             + (f"\nОснование: «{patch.evidence}»" if patch.evidence else ""))
