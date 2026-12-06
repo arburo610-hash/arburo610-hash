@@ -11,7 +11,7 @@ SOURCE = (pathlib.Path(__file__).resolve().parents[1] / "project_updates.py").re
 tree = ast.parse(SOURCE)
 names = {"_quote_matches", "literal_completion_quote", "completion_diagnostic",
          "completion_evidence", "redundant_stage_note", "grounded_dependency",
-         "advance_dependency_key", "redundant_advance_dependency", "question_evidence", "decision_evidence", "decision_key", "inspect_new_decision", "replace_decision_atomic", "waiting_evidence"}
+         "advance_dependency_key", "redundant_advance_dependency", "question_evidence", "decision_evidence", "decision_key", "prepare_decision_content", "inspect_new_decision", "replace_decision_atomic", "waiting_evidence"}
 module = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names], type_ignores=[])
 ns = {"re": re}
 exec(compile(module, "project_updates.py", "exec"), ns)
@@ -227,6 +227,28 @@ class ReportEvidenceTests(unittest.TestCase):
                          "Заказчица согласовала итоговое планировочное решение?"):
             with self.assertRaises(ValueError):
                 check(SimpleNamespace(topic=decision.topic, content=rejected, evidence=rejected), rejected, [old])
+
+    def test_live_mod_replacement_preview_uses_verified_source(self):
+        quote = "По тестовой записи MOD-R-024 согласовано изменение: цвет контрольного образца — серый вместо белого."
+        source = quote + " Прежнее решение заменено."
+        old = {"ID": "MOD-R-024", "Тема": "ТЕСТ — цвет контрольного образца",
+               "Статус записи": "Актуально", "Решение / изменение": "Цвет контрольного образца — белый."}
+        decision = SimpleNamespace(topic=old["Тема"], content="Серый цвет контрольного образца.",
+                                   evidence=quote, previous_id=old["ID"], previous_content=old["Решение / изменение"])
+        ns["prepare_decision_content"](decision, source)
+        self.assertEqual(decision.content, quote)
+        self.assertEqual(decision.evidence, quote)
+        ns["inspect_new_decision"](decision, source, [old])
+        with self.assertRaises(ValueError):
+            ns["inspect_new_decision"](decision, source, [{**old, "Статус записи": "Заменено"}])
+        for bad in ("По тестовой записи MOD-R-024 не согласовано изменение: цвет контрольного образца — серый вместо белого.",
+                    "По тестовой записи MOD-R-024 согласовано изменение: цвет контрольного образца — серый вместо белого?"):
+            decision.evidence = bad
+            decision.content = "Серый цвет."
+            ns["prepare_decision_content"](decision, bad)
+            self.assertEqual(decision.content, "Серый цвет.")
+            with self.assertRaises(ValueError):
+                ns["inspect_new_decision"](decision, bad, [old])
 
     def test_decision_replacement_and_stale_record(self):
         check = ns["inspect_new_decision"]
