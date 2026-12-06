@@ -602,7 +602,9 @@ async def prepare_project_report(update, context, project, facts):
             "«Ожидаем» при прямо указанном ожидании ответа, «Закрыт без решения» при явно установленной потере актуальности. "
             "В evidence приведи дословное полное предложение из нового отчёта, а в reason объясни связь с конкретным вопросом. "
             "Не закрывай вопросы только по факту окончания этапа или возможной смены квартиры. "
-            "Не изменяй закрытые вопросы и не меняй реестр решений; предложения по новым решениям пока выноси в unresolved. "
+            "Не изменяй закрытые вопросы и не перезаписывай существующие решения. Новые явно согласованные решения предложи в new_decisions.  "
+            "Для new_decisions укажи stage, краткую тему topic, content как дословное полное утверждение о конкретном согласованном решении и evidence как полное предложение из отчёта. "
+            "Сверь тему и смысл со всеми существующими решениями; не дублируй их. Изменение прежнего решения, неоднозначное согласие, пожелание или вариант для обсуждения оставь в unresolved. "
             "НЕ предлагай изменения статуса этапа, акта, аванса, дат или согласований "
             "как обычную правку: такие события опиши отдельно в unresolved "
             "как требующие специального подтверждения и отдельного механизма. "
@@ -640,7 +642,7 @@ async def prepare_project_report(update, context, project, facts):
             "Сначала сравни смысл с существующим значением. Не предлагай правки для уже "
             "выполненных задач, если нет явного нового изменения, и не заменяй существующие "
             "условия, ожидания или следующие шаги синонимами. Не дублируй их в новых задачах, "
-            "журнале или примечаниях. Если факты уже отражены, оставь patches и new_tasks пустыми; "
+            "журнале или примечаниях. Если факты уже отражены, оставь patches, new_tasks и new_decisions пустыми; "
             "не считай совпадение вопросом, требующим уточнения. "
             "Для действительно новой зависимости укажи дословный фрагмент условия в value или dependency, "
             "а в evidence или dependency_evidence — дословную цитату, связывающую условие с действием. "
@@ -667,7 +669,7 @@ async def prepare_project_report(update, context, project, facts):
         parsed.pult_id = current["pult_id"]
         parsed.source_message = facts
         parsed = await asyncio.wait_for(asyncio.to_thread(project_updates.prepare, parsed, facts), timeout=90)
-        if parsed.patches or parsed.new_tasks:
+        if parsed.patches or parsed.new_tasks or parsed.new_decisions:
             await asyncio.wait_for(asyncio.to_thread(project_updates.validate, parsed), timeout=90)
             context.chat_data["pending_project_update"] = parsed
             await asyncio.to_thread(
@@ -706,14 +708,17 @@ async def prepare_project_report(update, context, project, facts):
     for task in parsed.new_tasks:
         lines.append(f"Новая задача: {task.title} ({task.stage}; {task.responsible}; "
                      f"приоритет {task.priority}; зависимость: {task.dependency or 'нет'}; следующий шаг: {task.next_step})")
+    for decision in parsed.new_decisions:
+        lines.append(f"Новое решение: {decision.topic} ({decision.stage})\n"
+                     f"Содержание: {decision.content}\nОснование: «{decision.evidence}»")
     if parsed.unchanged:
         lines.append("Уже учтено, запись не требуется:")
         lines.extend("• " + x[:230] for x in parsed.unchanged)
     if parsed.unresolved:
         lines.append("Требует уточнения или отдельного согласования:")
         lines.extend("• " + x[:230] for x in parsed.unresolved)
-    if not parsed.patches and not parsed.new_tasks:
-        lines.append("Нет однозначных изменений или новых задач. Ничего не записано.")
+    if not parsed.patches and not parsed.new_tasks and not parsed.new_decisions:
+        lines.append("Нет однозначных изменений, новых задач или решений. Ничего не записано.")
         context.chat_data.pop("pending_project_update", None)
         await send_long(context.bot, update.effective_chat.id, "\n".join(lines))
         return
@@ -724,7 +729,7 @@ async def prepare_project_report(update, context, project, facts):
     ]])
     await update.message.reply_text(
         "Это черновик. Изменения в таблице НЕ сохранены. Подтверждение применяется только "
-        "к перечисленным правкам и новым задачам. Для ОСТРОВА после записи обновляются тестовые сводки.",
+        "к перечисленным правкам, новым задачам и решениям. После записи обновляется сводка изолированного контура.",
         reply_markup=kb)
 
 
