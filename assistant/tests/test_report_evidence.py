@@ -11,7 +11,7 @@ SOURCE = (pathlib.Path(__file__).resolve().parents[1] / "project_updates.py").re
 tree = ast.parse(SOURCE)
 names = {"_quote_matches", "literal_completion_quote", "completion_diagnostic",
          "completion_evidence", "redundant_stage_note", "grounded_dependency",
-         "advance_dependency_key", "redundant_advance_dependency", "question_evidence", "decision_evidence", "decision_key", "inspect_new_decision", "replace_decision_atomic"}
+         "advance_dependency_key", "redundant_advance_dependency", "question_evidence", "decision_evidence", "decision_key", "inspect_new_decision", "replace_decision_atomic", "waiting_evidence"}
 module = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names], type_ignores=[])
 ns = {"re": re}
 exec(compile(module, "project_updates.py", "exec"), ns)
@@ -247,6 +247,19 @@ class ReportEvidenceTests(unittest.TestCase):
         cells = requests[1]["appendCells"]["rows"][0]["values"]
         self.assertEqual([c["userEnteredValue"]["stringValue"] for c in cells],
                          ["MOD-R-030", "Отделка", "Актуально", "MOD-R-023"])
+
+    def test_waiting_evidence_from_report(self):
+        check = ns["waiting_evidence"]
+        for phrase in ("Дальнейшая работа зависит от выбора квартиры.",
+                       "Ожидаем ответ заказчицы.",
+                       "Приступим после получения аванса."):
+            self.assertTrue(check(phrase, phrase), phrase)
+        for phrase in ("Возможно, работа зависит от выбора квартиры.",
+                       "Не ожидаем ответа.",
+                       "Ожидаем ответ?",
+                       "Ответ получен."):
+            self.assertFalse(check(phrase, phrase), phrase)
+        self.assertFalse(check("Ожидаем ответ.", "Ответ получен."))
 
     def test_negated_completion(self):
         self.assertFalse(completion("не передала планировку", "не передала планировку"))
