@@ -150,6 +150,26 @@ class BriefSnapshotTests(unittest.TestCase):
         self.assertEqual(result["архив"][0]["проект"], "Архив")
         self.assertEqual(result["фокус (кандидаты или сверка, не план дня)"][0]["ID"], "CURRENT")
 
+    def test_mod_waiting_and_completed_stage_review(self):
+        today = __import__("datetime").date(2026, 12, 6)
+        stages = [{"№": "1", "Статус выполнения работ": "Работы выполнены"}]
+        def task(title, **extra):
+            return brief_snapshot._annotate_task(dict(
+                {"Этап": "Этап 1", "Задача": title, "Ответственный": "Я",
+                 "Статус": "Не начата"}, **extra), today, stages)
+        old = task("Обсудить планировочное решение")
+        self.assertIn("сверить", old["Категория для брифа"])
+        document = task("Подготовить акт")
+        self.assertIn("кандидат на выполнение", document["Категория для брифа"])
+        waiting = task("Проверить актуальность материалов",
+                       **{"Зависит от / ожидаем": "Зависит от выбора квартиры",
+                          "Срок": "06.12.2026"})
+        self.assertIn("ожидание", waiting["Категория для брифа"])
+        self.assertFalse(waiting["Срок приходится на дату брифа"])
+        stale_wait = task("Доработать эскизы", **{"Статус": "Ожидание",
+                          "Срок": "01.10.2026"})
+        self.assertIn("ожидание", stale_wait["Категория для брифа"])
+
     def test_completed_project_not_queried(self):
         with patch.object(brief_snapshot.sheets, "list_projects", return_value=[
             {"Проект": "ЖК Талисман", "Статус": "Завершён"}
