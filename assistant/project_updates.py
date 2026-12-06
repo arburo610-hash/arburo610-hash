@@ -333,7 +333,16 @@ def redundant_advance_dependency(patch):
     if patch.section != "задачи" or patch.column != "Зависит от / ожидаем":
         return False
     old = advance_dependency_key(patch.expected)
-    return old is not None and old == advance_dependency_key(patch.value)
+    if old is not None and old == advance_dependency_key(patch.value):
+        return True
+    def relocation_key(value):
+        norm = re.sub(r"\s+", " ", (value or "").casefold().replace("ё", "е")).strip().rstrip(".")
+        pattern = (r"(?:дальнейшая работа )?зависит от выбора "
+                   r"(?:нового объекта|новой квартиры|квартиры) "
+                   r"(?:заказчиком|заказчицей) и согласования новых условий сотрудничества")
+        return "relocation_and_terms" if re.fullmatch(pattern, norm) else None
+    old = relocation_key(patch.expected)
+    return old is not None and old == relocation_key(patch.value)
 
 
 def question_evidence(patch, source):
@@ -442,7 +451,7 @@ def waiting_evidence(quote, source):
         return False
     if "?" in q or re.search(r"\b(?:не|возможно|вероятно|предположительно)\b", q):
         return False
-    return bool(re.search(r"\b(?:ожидаем|ожидаю|ждем|жду|зависит от|зависят от|только после|после получения|после выбора|после согласования)\b", q))
+    return bool(re.search(r"\b(?:ожидаем|ожидаю|ждем|жду|зависит от|зависят от|только после|после получения|после выбора|после согласования|находится в ожидании|находятся в ожидании|в статусе ожидания|перевести в ожидание)\b", q))
 
 
 def prepare(proposal: Proposal, source_message: str = ""):
