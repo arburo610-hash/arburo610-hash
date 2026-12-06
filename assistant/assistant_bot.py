@@ -479,6 +479,8 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await handle_spoken_report_command(update, context, update.message.text):
+        return
     if allowed(update) and context.chat_data.get("report_project") and not context.chat_data.get("visit"):
         project = context.chat_data.pop("report_project")
         await prepare_project_report(update, context, project, update.message.text)
@@ -752,6 +754,35 @@ async def retry_project_report(update, context):
         await update.message.reply_text("Последний запрос не является управленческим отчётом.")
         return
     await prepare_project_report(update, context, saved["project"], saved["source_text"])
+
+
+def spoken_report_command(message):
+    """Recognize only standalone commands, never a phrase embedded in facts."""
+    q = re.sub(r"[.!?]+$", "", message.strip().casefold()).strip().replace("ё", "е")
+    q = " ".join(q.split())
+    if q in {"отмена отчета", "отменить отчет", "отчет отмена"}:
+        return ("cancel", "")
+    match = re.fullmatch(r"(?:обновить проект|обновить|начать отчет по проекту|начать отчет по|начать отчет) (?:жк )?(мод|остров|острову)", q)
+    if match:
+        return ("start", "МОД" if match.group(1) == "мод" else "ОСТРОВ")
+    return None
+
+
+async def handle_spoken_report_command(update, context, message):
+    command = spoken_report_command(message)
+    if command is None or not allowed(update) or context.chat_data.get("visit"):
+        return False
+    action, project = command
+    if action == "cancel":
+        context.chat_data.pop("report_project", None)
+        await update.message.reply_text("Режим отчёта отменён. Таблицы не изменены.")
+        return True
+    if context.chat_data.get("report_project") and context.chat_data["report_project"] != project:
+        await update.message.reply_text("Уже включён режим отчёта для " + context.chat_data["report_project"] + ". Сначала скажи «Отмена отчёта».")
+        return True
+    context.chat_data["report_project"] = project
+    await update.message.reply_text("Режим отчёта: " + project + ". Пришли одно голосовое или текстовое сообщение. Запись только после подтверждения. Для выхода скажи «Отмена отчёта».")
+    return True
 
 
 async def report_mode(update, context):
@@ -1257,6 +1288,8 @@ async def inbox_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if kind == "video":
             frames = await asyncio.to_thread(media.video_frames, path, inbox.INBOX_DIR)
     if kind == "voice" and transcript:
+        if await handle_spoken_report_command(update, context, transcript):
+            return
         if context.chat_data.get("report_project"):
             project = context.chat_data.pop("report_project")
             await msg.reply_text("🎙 " + transcript[:3500])
