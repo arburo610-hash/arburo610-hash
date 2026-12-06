@@ -141,14 +141,14 @@ def _annotate_task(row, today, stages=()):
     prep = "подготовка к этапу" in stage_label or bool(re.search(r"приступить к разработке планировоч|систематизировать ответы анкеты|создать файл проекта", title))
     owner = str(row.get("Ответственный", "")).strip().casefold()
     administrative = bool(re.search(r"документ|срок|договор|акт\b|акта\b|чек\b|оплат|аванс", title + " " + stage_label))
-    if str(row.get("Статус", "")).strip().casefold() == "ожидание":
+    if waiting:
         category = "ожидание или условное действие; проверить основание перед стартом"
         result["Срок приходится на дату брифа"] = False
     elif completed_stage and (prep or not administrative):
         category = "сверить старую задачу завершённого этапа; не повторять и не закрывать автоматически"
     elif (due and due[1] < today) or (stale_words and not confirmed_today):
         category = "сверить актуальность старого срока или следующего шага"
-    elif waiting or dependency.strip():
+    elif dependency.strip():
         category = "ожидание или условное действие; проверить основание перед стартом"
         result["Срок приходится на дату брифа"] = False
     elif owner not in {"я", "дизайнер"}:
