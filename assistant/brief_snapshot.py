@@ -17,7 +17,7 @@ LOG = logging.getLogger("assistant.brief_snapshot")
 TZ = ZoneInfo("Europe/Moscow")
 SECTIONS = ("этапы", "задачи", "вопросы")
 CLOSED = {"готово", "выполнено", "закрыта", "закрыт", "решён", "решен",
-          "отменена", "отменено", "неактуально", "заменено", "устарело"}
+          "отменена", "отменено", "неактуально", "заменено", "устарело", "закрыт без решения"}
 INACTIVE = {"завершён", "завершен", "архив — на паузе"}
 
 
@@ -89,6 +89,17 @@ def _stage_number(value):
     return int(match.group(1) or match.group(2)) if match else None
 
 
+def _project_gate(status, stages):
+    """Only explicit project-wide restrictions, not a generic blocked question."""
+    if re.search(r"ожидание.*(?:подписани|оплат|аванс)", str(status).casefold()):
+        return "Проект ожидает подписания/оплаты: проверить условия начала работ"
+    for stage in stages:
+        note = str(stage.get("Блокер / примечание", "")).strip()
+        if re.search(r"дальнейшая работа зависит от выбора", note.casefold()):
+            return note
+    return ""
+
+
 def _annotate_task(row, today, stages=()):
     result = dict(row)
     due = _parse_due_window(row.get("Срок", ""))
@@ -130,7 +141,7 @@ def _annotate_task(row, today, stages=()):
     prep = "подготовка к этапу" in stage_label or bool(re.search(r"приступить к разработке планировоч|систематизировать ответы анкеты|создать файл проекта", title))
     owner = str(row.get("Ответственный", "")).strip().casefold()
     administrative = bool(re.search(r"документ|срок|договор|акт\b|акта\b|чек\b|оплат|аванс", title + " " + stage_label))
-    if waiting:
+    if waiting or dependency.strip():
         category = "ожидание или условное действие; проверить основание перед стартом"
         result["Срок приходится на дату брифа"] = False
     elif completed_stage and (prep or not administrative):
@@ -263,6 +274,7 @@ def select_brief(snapshot):
         current = {_stage_number("Этап " + str(s.get("№", ""))) for s in stages
                    if (s.get("Статус выполнения работ") or s.get("Статус этапа")) == "В работе"}
         current.discard(None)
+        gate = _project_gate(status, stages)
         groups = {"действия": [], "условные": [], "сверка": [], "другие": [], "будущие": []}
         tasks = sections.get("задачи", {})
         questions = sections.get("вопросы", {})
@@ -280,6 +292,13 @@ def select_brief(snapshot):
                 group = "будущие"
             else:
                 group = "действия"
+            if group == "действия" and gate:
+                # A project-wide gate prevents promoting even an otherwise
+                # open task. Administrative preparation may be possible, but
+                # must be checked, not automatically scheduled or prohibited.
+                task = {**task, "Категория для брифа": "ожидание или условное действие; " + gate,
+                        "Срок приходится на дату брифа": False}
+                group = "условные"
             groups[group].append(task)
             if group == "действия" and task.get("Срок приходится на дату брифа"):
                 dated += 1
@@ -305,6 +324,7 @@ def select_brief(snapshot):
         incomplete = incomplete or bool(unavailable) or truncated
         result["активные"].append({
             "проект": name, "источник": p.get("источник"), "статус": status,
+            "условие дальнейшей работы": gate,
             "сводка Пульта": info.get("Текущий этап / период", ""),
             "дата Пульта": info.get("Последнее обновление", ""),
             "этапы": [{k: s[k] for k in ("№", "Этап", "Статус этапа",
@@ -343,6 +363,11 @@ def prompt(snapshot):
         "в проверенной выборке; отсутствие срока не означает отсутствие работы. "
         "Затем только активные проекты: статус, до 3 основных действий суммарно, ожидания, внимание. "
         "Кандидаты не являются утверждённым планом. Условные действия не рекомендовать до выполнения условий. "
+        "Если указано условие дальнейшей работы проекта, назови его в ожиданиях; не предлагай запуск работ до проверки условия. "
+        "Не превращай отсутствие кандидатов в обязанность придумать действие: допустим пустой фокус. "
+        "Фокус отделяй от проверки актуальности. Не называй проверку задач выполнением работ. "
+        "Если зависимость указана, но её выполнение не подтверждено, сообщи о необходимости проверки; не утверждай, что она точно не выполнена. "
+        "Не обобщай аванс или акт одного этапа на весь проект. Указывай конкретный этап. "
         "Записи из группы сверки — только проверить актуальность, НЕ исполнять, НЕ переносить на следующий этап. "
         "Даже в фокусе для записи с категорией сверки предложи только проверку. "
         "Старые сроки не считать просрочкой; исторические сегодня/завтра не считать текущими. "
