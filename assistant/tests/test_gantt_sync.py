@@ -215,6 +215,55 @@ class GanttSyncTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 mod._guard("ЖК Братьев Гранат")
 
+    def test_mod_gantt_only_updates_derived_cells(self):
+        profile = contour_config.MIGRATION
+        target = profile.projects[mod.MOD_PROJECT]
+        client, book, panel, gantt = [MagicMock() for _ in range(4)]
+        client.open_by_key.side_effect = lambda key: book if key == target else MagicMock(worksheet=lambda name: gantt)
+        book.worksheet.return_value = panel
+        panel.get_all_values.return_value = [
+            ["№", "Этап", "План: старт", "План: завершение", "Факт: старт",
+             "Факт: завершение", "Статус этапа", "Аванс", "Акт", "Статус выполнения работ"],
+            ["1", "Планировка", "", "", "", "", "В работе", "Получен", "Не подписан", "Работы выполнены"],
+            ["2", "Концепция", "", "", "", "", "Не начат", "Не получен", "Не подписан", ""],
+            ["3", "Мебель", "", "", "", "", "Не начат", "Не получен", "Не подписан", ""],
+        ]
+        rows = [
+            [mod.MOD_PROJECT, str(i), title, "", "", "", "", status, "", advance,
+             "Не подписан", "Нет плановых дат", "Открыть источник"]
+            for i, title, status, advance in [(1, "Планировка", "В работе", "Получен"),
+                                             (2, "Концепция", "Не начат", "Не получен"),
+                                             (3, "Мебель", "Не начат", "Не получен")]
+        ]
+        desired = ["", "", "", "", "В работе", "Работы выполнены",
+                   "Получен", "Не подписан", "Нет плановых дат"]
+        written = []
+        def read(address, **kwargs):
+            if address == "A3:M3":
+                return [["Проект", "№", "Этап из таблицы", "План: старт", "План: финиш",
+                         "Факт: старт", "Факт: финиш", "Статус этапа", "Статус работ",
+                         "Аванс", "Акт", "Даты", "Источник"]]
+            if address == "A4:AE6":
+                return rows
+            if address == "M4:M6":
+                return [[f'=HYPERLINK("https://docs.google.com/spreadsheets/d/{target}/edit";"Открыть источник")']] * 3
+            if address == "D4:L4":
+                return [desired if written else rows[0][3:12]]
+            raise AssertionError(address)
+        gantt.get.side_effect = read
+        def write(changes, **kwargs):
+            written.extend(changes)
+            rows[0][3:12] = desired
+        gantt.batch_update.side_effect = write
+        with patch.object(mod, "_guard", return_value=(profile, target)), \
+             patch.object(mod, "_weeks", return_value=self.weeks), \
+             patch.object(mod.sheets, "_gc", return_value=client, create=True), \
+             patch.object(mod.sheets, "_cache", {}, create=True):
+            self.assertTrue(mod.sync_mod_gantt()["changed"])
+            self.assertEqual(written, [{"range": "D4:L4", "values": [desired]}])
+            self.assertFalse(mod.sync_mod_gantt()["changed"])
+            gantt.batch_update.assert_called_once()
+
     def test_test_only_pult_guard(self):
         with patch.dict(mod.os.environ, {"TEST_PULT_SPREADSHEET_ID": "wrong"}, clear=True):
             with self.assertRaises(PermissionError):
