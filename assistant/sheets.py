@@ -201,7 +201,15 @@ def append_records(project_name, section, records, id_letter=None):
     if id_letter:
         pattern = re.compile(rf"^(.*-{id_letter}-)(\d+)$")
         found = [m for row in values[header_idx + 1:] if row and (m := pattern.match(row[0].strip()))]
-        prefix = found[0].group(1) if found else f"{id_letter}-"
+        known_prefix = {"ЖК МОД": "MOD", "ЖК ОСТРОВ": "OST"}.get(project.get("Проект"))
+        if not found and not known_prefix:
+            raise ValueError("Не определён префикс ID проекта")
+        prefix = found[0].group(1) if found else f"{known_prefix}-{id_letter}-"
+        existing_ids = [row[0].strip() for row in values[header_idx + 1:] if row and row[0].strip()]
+        if len(existing_ids) != len(set(existing_ids)) or len(found) != len(existing_ids):
+            raise ValueError("Некорректные или повторные ID реестра")
+        if any(m.group(1) != prefix for m in found):
+            raise ValueError("Смешанные префиксы ID реестра")
         width = len(found[0].group(2)) if found else 3
         start = max((int(m.group(2)) for m in found), default=0) + 1
         ids = [f"{prefix}{n:0{width}d}" for n in range(start, start + len(records))]
