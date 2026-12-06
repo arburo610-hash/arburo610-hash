@@ -147,6 +147,25 @@ class ReportEvidenceTests(unittest.TestCase):
         patch.expected = "Ожидаем оплаты аванса этапа 2 от заказчика и подписания акта."
         self.assertFalse(guard(patch))
 
+    def test_mod_accepted_planning(self):
+        report = "Планировочные решения полностью отработаны, обсуждены с заказчиком и приняты."
+        self.assertTrue(completion(report, report))
+        for phrase in ("Планировка принята", "Решения обсуждены",
+                       "Планировку отработала", "Вопросы решены"):
+            self.assertTrue(completion(phrase, phrase), phrase)
+
+    def test_mod_completion_guards(self):
+        for quote, source in (
+            ("решения приняты", "Не все решения приняты."),
+            ("планировки отработаны", "Планировки отработаны частично."),
+            ("решения обсуждены", "Решения обсуждены?"),
+            ("планировка принята", "Если планировка принята, начнем работу."),
+            ("решения приняты", "Решения пока не приняты."),
+            ("отработала гостиную", "Планирую, чтобы отработала гостиную."),
+            ("приняты", "Решения обсуждались."),
+        ):
+            self.assertFalse(completion(quote, source), (quote, source))
+
     def test_negated_completion(self):
         self.assertFalse(completion("не передала планировку", "не передала планировку"))
 
