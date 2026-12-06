@@ -371,5 +371,37 @@ class SpokenReportCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("report_project", context.chat_data)
 
 
+class ProjectionRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_quota_retry_only_projection(self):
+        from unittest.mock import AsyncMock, Mock
+        source = (pathlib.Path(__file__).resolve().parents[1] / "assistant_bot.py").read_text(encoding="utf-8")
+        node = next(n for n in ast.parse(source).body
+                    if isinstance(n, ast.AsyncFunctionDef) and n.name == "refresh_projection")
+        quota = RuntimeError("quota exceeded")
+        quota.response = SimpleNamespace(status_code=429)
+        thread = AsyncMock(side_effect=[quota, quota, {"changed": True}])
+        sleep = AsyncMock()
+        scope = {"asyncio": SimpleNamespace(to_thread=thread, sleep=sleep), "log": Mock()}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "assistant_bot.py", "exec"), scope)
+        projection = Mock()
+        result = await scope["refresh_projection"](projection)
+        self.assertEqual(result, {"changed": True})
+        self.assertEqual(thread.await_count, 3)
+        self.assertEqual([x.args for x in sleep.await_args_list], [(65,), (130,)])
+        self.assertTrue(all(x.args == (projection,) for x in thread.await_args_list))
+        thread.reset_mock(side_effect=True)
+        sleep.reset_mock()
+        thread.side_effect = PermissionError("wrong contour")
+        with self.assertRaises(PermissionError):
+            await scope["refresh_projection"](projection)
+        self.assertEqual(thread.await_count, 1)
+        sleep.assert_not_awaited()
+        thread.reset_mock(side_effect=True)
+        thread.side_effect = quota
+        with self.assertRaises(RuntimeError):
+            await scope["refresh_projection"](projection)
+        self.assertEqual(thread.await_count, 3)
+
+
 if __name__ == "__main__":
     unittest.main()
