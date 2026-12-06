@@ -49,7 +49,7 @@ def _parse_due_window(value):
     return None
 
 
-BRIEF_VERSION = "БРИФ v4 | Проверенный снимок"
+BRIEF_VERSION = "БРИФ v4.1 | Проверенный снимок"
 
 
 def is_brief_request(text):
@@ -141,13 +141,16 @@ def _annotate_task(row, today, stages=()):
     prep = "подготовка к этапу" in stage_label or bool(re.search(r"приступить к разработке планировоч|систематизировать ответы анкеты|создать файл проекта", title))
     owner = str(row.get("Ответственный", "")).strip().casefold()
     administrative = bool(re.search(r"документ|срок|договор|акт\b|акта\b|чек\b|оплат|аванс", title + " " + stage_label))
-    if waiting or dependency.strip():
+    if str(row.get("Статус", "")).strip().casefold() == "ожидание":
         category = "ожидание или условное действие; проверить основание перед стартом"
         result["Срок приходится на дату брифа"] = False
     elif completed_stage and (prep or not administrative):
         category = "сверить старую задачу завершённого этапа; не повторять и не закрывать автоматически"
     elif (due and due[1] < today) or (stale_words and not confirmed_today):
         category = "сверить актуальность старого срока или следующего шага"
+    elif waiting or dependency.strip():
+        category = "ожидание или условное действие; проверить основание перед стартом"
+        result["Срок приходится на дату брифа"] = False
     elif owner not in {"я", "дизайнер"}:
         category = "другой или неуточнённый ответственный; не назначать дизайнеру"
     elif confirmed_today:
@@ -308,6 +311,8 @@ def select_brief(snapshot):
                     {"высокий": 0, "средний": 1, "низкий": 2}.get(str(task.get("Приоритет", "")).casefold(), 3))
         for group in groups:
             groups[group].sort(key=rank)
+        groups["условные"].sort(key=lambda t: (
+            str(t.get("Статус", "")).strip().casefold() != "ожидание", rank(t)))
         # Prioritize the current stage for review as well as action. Never
         # promote a review item to an execution candidate.
         for task in groups["действия"][:1]:
@@ -338,9 +343,10 @@ def select_brief(snapshot):
                          for q in qrows[:2]],
             "другие ответственные": [_compact_task(x) for x in groups["другие"][:1]],
             "сверка (только проверить, не исполнять)": [
-                {"ID": x.get("ID"), "Задача": x.get("Задача"),
-                 "причина": x.get("Категория для брифа")} for x in groups["сверка"][:3]],
+                {**_compact_task(x), "причина": x.get("Категория для брифа")} for x in groups["сверка"][:3]],
             "всего задач на сверку в выборке": len(groups["сверка"]),
+            "всего условных в выборке": len(groups["условные"]),
+            "всего вопросов в выборке": len(qrows),
             "недоступные разделы": unavailable, "неполная выборка": truncated})
     result["фокус (кандидаты или сверка, не план дня)"] = [
         {"проект": name, **task} for _, name, task in sorted(focus, key=lambda x: x[0])[:3]]
@@ -388,6 +394,8 @@ def render_brief(snapshot):
             lines.append("• Не выделены в проверенной выборке.")
         lines.append("Ожидания / условия — не запускать без проверки:")
         lines.extend(task_line(t, True) for t in p["условные действия"])
+        if p["всего условных в выборке"] > len(p["условные действия"]):
+            lines.append("Показано условных: " + str(len(p["условные действия"])) + " из " + str(p["всего условных в выборке"]))
         lines.extend(task_line(t, True) for t in p["другие ответственные"])
         for q in p["ожидания и вопросы"]:
             line = "• " + str(q.get("ID", "")) + " — " + str(q.get("Вопрос", ""))
@@ -398,8 +406,10 @@ def render_brief(snapshot):
             lines.append(line)
         if not (p["условные действия"] or p["другие ответственные"] or p["ожидания и вопросы"]):
             lines.append("• Не выделены в проверенной выборке.")
+        if p["всего вопросов в выборке"] > len(p["ожидания и вопросы"]):
+            lines.append("Показано вопросов: " + str(len(p["ожидания и вопросы"])) + " из " + str(p["всего вопросов в выборке"]))
         lines.append("Сверка — только проверить актуальность, не выполнять:")
-        lines.extend(task_line(t) for t in p["сверка (только проверить, не исполнять)"])
+        lines.extend(task_line(t) + " | Причина: " + t["причина"] for t in p["сверка (только проверить, не исполнять)"])
         lines.append("Всего задач на сверку в выборке: " + str(p["всего задач на сверку в выборке"]))
         lines.append("Этапы / документы / оплата:")
         for stage in p["этапы"]:
