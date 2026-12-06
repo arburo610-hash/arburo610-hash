@@ -225,6 +225,23 @@ class ReportEvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(decision, decision.evidence, [old])
 
+    def test_repeated_replacement_preserves_historical_records(self):
+        check = ns["inspect_new_decision"]
+        report = "Заказчица согласовала нейтральную отделку вместо светлой."
+        historical = {"ID": "MOD-R-023", "Тема": "Отделка",
+                      "Статус записи": "Заменено", "Решение / изменение": "Темная отделка"}
+        current = {"ID": "MOD-R-024", "Тема": "Отделка",
+                   "Статус записи": "Актуально", "Решение / изменение": "Светлая отделка"}
+        decision = SimpleNamespace(topic="Отделка", content=report, evidence=report,
+                                   previous_id="MOD-R-024", previous_content="Светлая отделка")
+        check(decision, report, [historical, current])
+        with self.assertRaises(ValueError):
+            check(decision, report, [historical, current,
+                  {**current, "ID": "MOD-R-099"}])
+        decision.content = "Заказчица согласовала нейтральную отделку"
+        with self.assertRaises(ValueError):
+            check(decision, report, [historical, current])
+
     def test_atomic_decision_replacement_payload(self):
         from unittest.mock import Mock, patch
         ws = Mock()
