@@ -606,7 +606,7 @@ def validate(proposal: Proposal):
 
 def apply(proposal: Proposal):
     contour, spreadsheet_id = _check_proposal_target(proposal)
-    _snapshot(proposal.project)
+    # validate() already takes a fresh snapshot; do not read the entire project twice.
     # No blind bulk replacement. Stop on conflict and report what was already written.
     validate(proposal)
     changed = []
