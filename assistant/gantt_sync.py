@@ -290,7 +290,10 @@ def sync_mod_gantt():
 
 def _last_confirmed_report_date(ws, source_name="Подтверждённое сообщение в тестовом Telegram"):
     """Use only dated, confirmed test Telegram change records, not poll time."""
-    rows = ws.get_all_values()
+    return _confirmed_date_from_rows(ws.get_all_values(), source_name)
+
+
+def _confirmed_date_from_rows(rows, source_name):
     required = ("Дата", "Тип", "Источник")
     if not rows or not all(h in rows[0] for h in required):
         raise ValueError("Изменены заголовки журнала проекта")
@@ -319,10 +322,15 @@ def sync_summary(project_name=PROJECT):
             raise PermissionError("Не совпадает тестовая привязка проекта")
         client = sheets._gc()
         book = client.open_by_key(test_id)
-        panel = book.worksheet("00 Панель")
-        values = panel.get("A3:E6", value_render_option="FORMATTED_VALUE")
-        confirmed_date = _last_confirmed_report_date(
-            book.worksheet("01 Журнал проекта"),
+        # A single values.batchGet replaces two worksheet metadata reads and two value reads.
+        response = book.values_batch_get(["'00 Панель'!A3:E6", "'01 Журнал проекта'!A:H"],
+                                         params={"valueRenderOption": "FORMATTED_VALUE"})
+        ranges = response.get("valueRanges", [])
+        if len(ranges) != 2:
+            raise ValueError("Неполный ответ при чтении панели и журнала")
+        values = ranges[0].get("values", [])
+        confirmed_date = _confirmed_date_from_rows(
+            ranges[1].get("values", []),
             "Подтверждённое сообщение в миграционном Telegram" if contour.name == "migration"
             else "Подтверждённое сообщение в тестовом Telegram")
         if len(values) != 4:
@@ -360,8 +368,6 @@ def sync_summary(project_name=PROJECT):
             raise PermissionError("Строка Пульта не связана с тестовой копией")
         address = f"B{number}:H{number}"
         date_address = f"K{number}"
-        entered = ws.get(f"B{number}:K{number}", value_render_option="FORMULA")
-        raw = (entered[0] if entered else []) + [""] * 10
         # D displays the source's date summary, including missing actual dates.
         desired = [values[1][1], values[2][1], values[3][1]] + [int(v) for v in counts]
         summary_changed = [str(v) for v in row[1:8]] != [str(v) for v in desired]
@@ -369,6 +375,8 @@ def sync_summary(project_name=PROJECT):
         date_changed = bool(confirmed_date and (existing_date is None or confirmed_date > existing_date))
         if not summary_changed and not date_changed:
             return {"changed": False}
+        entered = ws.get(f"B{number}:K{number}", value_render_option="FORMULA")
+        raw = (entered[0] if entered else []) + [""] * 10
         if summary_changed and any(str(v).startswith("=") for v in raw[:7]):
             raise ValueError("В Пульте появились формулы; перезапись запрещена")
         if date_changed and str(raw[9]).startswith("="):
