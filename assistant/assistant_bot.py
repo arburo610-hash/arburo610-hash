@@ -403,9 +403,13 @@ async def send_outbox(bot, chat_id):
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        return
     await update.message.reply_text(
         "Я ваш бизнес-ассистент. Вижу Пульт и таблицы проектов.\n\n"
-        "/сводка — что горит, чего ждём, фокус на сегодня\n"
+        "/сводка — задачи, ожидания и сверка актуальности\n"
+        "/отчет МОД или /обновить МОД — начать голосовой или текстовый отчёт\n"
+        "Можно выбрать проект кнопкой ниже. Запись только после подтверждения.\n"
         "/выезд МОД объект — начать выезд: дальше шлите фото, видео, голосовые, заметки\n"
         "/готово — собрать отчёт заказчику и протокол (можно с пожеланием: /готово коротко, акцент на розетках)\n"
         "/отмена — выйти из выезда без отчёта\n\n"
@@ -417,7 +421,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "«3 ноября доставка напольных покрытий Талисман», «что у меня на неделе?».\n\n"
         "/сброс — начать разговор заново\n\n"
         "Или просто спросите: «что по ЖК МОД?», «какие решения по свету в Гранатах?», "
-        "«набросай сообщение заказчице Талисмана про выезд»."
+        "«набросай сообщение заказчице Талисмана про выезд».",
+        reply_markup=report_keyboard()
     )
 
 
@@ -496,8 +501,10 @@ async def project_update_draft(update: Update, context: ContextTypes.DEFAULT_TYP
         return
     request = command_args(update)
     if "|" not in request:
-        await update.message.reply_text(
-            "Формат: /обновить МОД | что произошло, что выполнено и что необходимо сделать")
+        await report_mode(update, context)
+        return
+    if context.chat_data.get("visit") or context.chat_data.get("report_project"):
+        await update.message.reply_text("Сначала заверши выезд или текущий режим отчёта. Новый отчёт не начат.")
         return
     project, facts = (part.strip() for part in request.split("|", 1))
     if not project or not facts:
@@ -751,7 +758,7 @@ def spoken_report_command(message):
     q = " ".join(q.split())
     if q in {"отмена отчета", "отменить отчет", "отмени отчет", "отчет отмена"}:
         return ("cancel", "")
-    match = re.fullmatch(r"(?:обнови(?:ть)?(?: проект)?|(?:начать|начни) отчет(?: по(?: проекту)?)?) (?:жк )?(мод|остров|острову)", q)
+    match = re.fullmatch(r"(?:обнови(?:ть|м)?(?: проект)?|(?:(?:начать|начни|начнем) )?отчет(?: по(?: проекту)?)?) (?:жк )?(мод|остров|острову)", q)
     if match:
         return ("start", "МОД" if match.group(1) == "мод" else "ОСТРОВ")
     return None
@@ -774,6 +781,37 @@ async def handle_spoken_report_command(update, context, message):
     return True
 
 
+def report_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Обновить МОД", callback_data="report_mode:МОД"),
+         InlineKeyboardButton("Обновить ОСТРОВ", callback_data="report_mode:ОСТРОВ")],
+        [InlineKeyboardButton("Отмена отчёта", callback_data="report_mode:cancel")]
+    ])
+
+
+async def report_mode_button(update, context):
+    if not allowed(update):
+        return
+    query = update.callback_query
+    await query.answer()
+    project = query.data.split(":", 1)[1]
+    if context.chat_data.get("visit"):
+        await query.message.reply_text("Сначала заверши текущий выезд.")
+        return
+    if project == "cancel":
+        context.chat_data.pop("report_project", None)
+        await query.message.reply_text("Режим отчёта отменён. Таблицы не изменены.")
+        return
+    if project not in {"МОД", "ОСТРОВ"}:
+        return
+    existing = context.chat_data.get("report_project")
+    if existing and existing != project:
+        await query.message.reply_text("Уже включён отчёт для " + existing + ". Сначала отмени его.")
+        return
+    context.chat_data["report_project"] = project
+    await query.message.reply_text("Режим отчёта: " + project + ". Пришли одно голосовое или текстовое сообщение. Запись только после подтверждения.")
+
+
 async def report_mode(update, context):
     if not allowed(update):
         return
@@ -785,11 +823,14 @@ async def report_mode(update, context):
         context.chat_data.pop("report_project", None)
         await update.message.reply_text("Режим отчёта отменён.")
         return
-    if not project or "|" in project:
-        await update.message.reply_text("Формат: /отчет ОСТРОВ. Затем пришли одно голосовое или текстовое сообщение.")
+    if not project:
+        await update.message.reply_text("Выбери проект для отчёта:", reply_markup=report_keyboard())
         return
-    context.chat_data["report_project"] = project
-    await update.message.reply_text("Режим отчёта: " + project + ". Пришли голосовое или текст. Запись только после подтверждения. /отчет отмена — выход.")
+    command = spoken_report_command("Обнови " + project)
+    if not command or command[0] != "start":
+        await update.message.reply_text("В миграционном режиме обновление доступно для МОД и ОСТРОВА.", reply_markup=report_keyboard())
+        return
+    await handle_spoken_report_command(update, context, "Обнови " + command[1])
 
 
 async def plan_missing(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1778,6 +1819,7 @@ def main():
     app.add_handler(MessageHandler(filters.Regex(r"^/синхр_гант(?:\s|$)"), gantt_sync_now))
     app.add_handler(MessageHandler(filters.Regex(r"^/пауза(?:\s|$)"), pause_draft))
     app.add_handler(MessageHandler(filters.Regex(r"^/возобновить(?:\s|$)"), resume_draft))
+    app.add_handler(CallbackQueryHandler(report_mode_button, pattern=r"^report_mode:(?:МОД|ОСТРОВ|cancel)$"))
     app.add_handler(CallbackQueryHandler(pause_decision, pattern=r"^pause_(?:apply|cancel):\d+$"))
     app.add_handler(MessageHandler(filters.Regex(r"^/сроки(?:\s|$)"), plan_missing))
     app.add_handler(MessageHandler(filters.Regex(r"^/план(?:\s|$)"), plan_draft))
