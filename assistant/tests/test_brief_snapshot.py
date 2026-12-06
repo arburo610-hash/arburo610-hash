@@ -88,7 +88,7 @@ class BriefSnapshotTests(unittest.TestCase):
                        "Сделай отчёт по ЖК МОД", "Управленческий отчёт по ЖК ОСТРОВ"):
             self.assertFalse(brief_snapshot.is_brief_request(phrase), phrase)
         self.assertEqual(brief_snapshot.mark_verified_brief("Ответ", {"тестовый_бриф": True}),
-                         "БРИФ v3 | Проверенный снимок | ТЕСТОВЫЙ\nОтвет")
+                         "БРИФ v4 | Проверенный снимок | ТЕСТОВЫЙ\nОтвет")
 
     def test_stage_number_inflections(self):
         for label in ("Этап 1", "Подготовка к этапу 1", "Подготовка этапа 1",
@@ -201,6 +201,14 @@ class BriefSnapshotTests(unittest.TestCase):
             self.assertTrue(row["условие дальнейшей работы"])
         self.assertEqual(result["фокус (кандидаты или сверка, не план дня)"], [])
         self.assertEqual(result["назначено на сегодня в проверенной выборке"], 0)
+        rendered = brief_snapshot.render_brief({"проекты": [
+            project("ЖК МОД", "В работе", mod_stages, mod_tasks),
+            project("ЖК ОСТРОВ", "Ожидание подписания и оплаты", ost_stages, ost_tasks)]})
+        for block in rendered.split("Мои кандидаты (проверить актуальность):")[1:]:
+            self.assertNotIn("-T-", block.split("Ожидания / условия")[0])
+            self.assertIn("Не выделены", block.split("Ожидания / условия")[0])
+        self.assertIn("MOD-T-009", rendered)
+        self.assertIn("OST-T-004", rendered)
 
     def test_closed_without_resolution_excluded(self):
         rows, count = brief_snapshot._meaningful_rows({"записи": [
