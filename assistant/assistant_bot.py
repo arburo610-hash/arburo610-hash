@@ -1081,11 +1081,24 @@ async def gantt_sync_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Гант требует проверки: " + str(exc)[:450] + ". Рабочие таблицы не затронуты.")
 
 
+async def refresh_projection(fn):
+    """Retry only deterministic projections on HTTP 429, never source writes."""
+    for attempt in range(3):
+        try:
+            return await asyncio.to_thread(fn)
+        except Exception as exc:
+            if getattr(getattr(exc, "response", None), "status_code", None) != 429 or attempt == 2:
+                raise
+            delay = 65 * (attempt + 1)
+            log.warning("Sheets projection quota exceeded; retry in %s seconds", delay)
+            await asyncio.sleep(delay)
+
+
 async def scheduled_gantt_sync(context: ContextTypes.DEFAULT_TYPE):
     """No LLM decisions; only verified test project data, with hard ID guards."""
     for label, fn in (("Pult", gantt_sync.sync_summary), ("Pult MOD", gantt_sync.sync_mod_summary), ("Gantt", gantt_sync.sync), ("Gantt MOD", gantt_sync.sync_mod_gantt)):
         try:
-            result = await asyncio.to_thread(fn)
+            result = await refresh_projection(fn)
             if result["changed"]:
                 log.info("Test %s projection synced", label)
         except Exception:
@@ -1199,7 +1212,7 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
         projections = (("Пульт", gantt_sync.sync_summary), ("Гант", gantt_sync.sync)) if proposal.project == gantt_sync.PROJECT else (("Пульт", gantt_sync.sync_mod_summary), ("Гант", gantt_sync.sync_mod_gantt))
         for label, fn in projections:
             try:
-                await asyncio.to_thread(fn)
+                await refresh_projection(fn)
                 results.append(label + ": проверен и актуален")
             except Exception:
                 log.exception("Test projection failed after durable report: %s", label)
