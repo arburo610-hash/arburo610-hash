@@ -1034,13 +1034,14 @@ async def gantt_sync_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
         return
     project = command_args(update).casefold().replace("жк ", "").strip()
-    if project != "остров":
-        await update.message.reply_text("Пилот только ЖК ОСТРОВ. Пример: /синхр_гант ОСТРОВ")
+    targets = {"остров": gantt_sync.sync, "мод": gantt_sync.sync_mod_gantt}
+    if project not in targets:
+        await update.message.reply_text("Формат: /синхр_гант МОД или /синхр_гант ОСТРОВ")
         return
     try:
-        result = await asyncio.wait_for(asyncio.to_thread(gantt_sync.sync), timeout=85)
+        result = await asyncio.wait_for(asyncio.to_thread(targets[project]), timeout=85)
         if result["changed"]:
-            msg = f"ТЕСТОВЫЙ Гант обновлён из таблицы ЖК ОСТРОВ. Обновлено диапазонов: {result['writes']}."
+            msg = f"Гант изолированного контура обновлён из таблицы ЖК {project.upper()}. Обновлено диапазонов: {result['writes']}."
         else:
             msg = "ТЕСТОВЫЙ Гант совпадает с проектом; дополнительных изменений нет."
         await update.message.reply_text(msg + " Рабочий Пульт и рабочий проект не менялись.")
@@ -1051,7 +1052,7 @@ async def gantt_sync_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def scheduled_gantt_sync(context: ContextTypes.DEFAULT_TYPE):
     """No LLM decisions; only verified test project data, with hard ID guards."""
-    for label, fn in (("Pult", gantt_sync.sync_summary), ("Pult MOD", gantt_sync.sync_mod_summary), ("Gantt", gantt_sync.sync)):
+    for label, fn in (("Pult", gantt_sync.sync_summary), ("Pult MOD", gantt_sync.sync_mod_summary), ("Gantt", gantt_sync.sync), ("Gantt MOD", gantt_sync.sync_mod_gantt)):
         try:
             result = await asyncio.to_thread(fn)
             if result["changed"]:
@@ -1164,7 +1165,7 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
         log.exception("Telegram acknowledgement failed after durable project write")
     if proposal.project in (gantt_sync.PROJECT, gantt_sync.MOD_PROJECT):
         results = []
-        projections = (("Пульт", gantt_sync.sync_summary), ("Гант", gantt_sync.sync)) if proposal.project == gantt_sync.PROJECT else (("Пульт", gantt_sync.sync_mod_summary),)
+        projections = (("Пульт", gantt_sync.sync_summary), ("Гант", gantt_sync.sync)) if proposal.project == gantt_sync.PROJECT else (("Пульт", gantt_sync.sync_mod_summary), ("Гант", gantt_sync.sync_mod_gantt))
         for label, fn in projections:
             try:
                 await asyncio.to_thread(fn)
