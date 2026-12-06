@@ -88,7 +88,7 @@ class BriefSnapshotTests(unittest.TestCase):
                        "Сделай отчёт по ЖК МОД", "Управленческий отчёт по ЖК ОСТРОВ"):
             self.assertFalse(brief_snapshot.is_brief_request(phrase), phrase)
         self.assertEqual(brief_snapshot.mark_verified_brief("Ответ", {"тестовый_бриф": True}),
-                         "БРИФ v4 | Проверенный снимок | ТЕСТОВЫЙ\nОтвет")
+                         "БРИФ v4.1 | Проверенный снимок | ТЕСТОВЫЙ\nОтвет")
 
     def test_stage_number_inflections(self):
         for label in ("Этап 1", "Подготовка к этапу 1", "Подготовка этапа 1",
@@ -216,6 +216,31 @@ class BriefSnapshotTests(unittest.TestCase):
             {"ID": "Q2", "Статус": "Открыт"}]}, "вопросы", 35)
         self.assertEqual(count, 1)
         self.assertEqual(rows[0]["ID"], "Q2")
+
+    def test_historical_dependency_does_not_hide_review(self):
+        today = __import__("datetime").date(2026, 12, 6)
+        for id, title, dep in [
+            ("TASK-001", "Оформить ведомость", "Ведомость по плитке отправлена заказчице"),
+            ("TASK-005", "Заполнить ведомость", "Ведомость по плитке уже отправлена заказчице"),
+            ("TASK-010", "Отправить просчёт по дверям", "Количество по дверям внесено; остаётся согласовать производителя"),
+        ]:
+            row = brief_snapshot._annotate_task({"ID": id, "Задача": title,
+                "Этап": "3. Рабочая документация", "Ответственный": "Я",
+                "Статус": "В работе", "Срок": "29.09.2026",
+                "Зависит от / ожидаем": dep}, today)
+            self.assertTrue(row["Категория для брифа"].startswith("сверить"), id)
+            self.assertFalse(row["Срок приходится на дату брифа"])
+        old = brief_snapshot._annotate_task({"ID": "MOD-T-001",
+            "Задача": "Собрать исходные материалы для ТЗ", "Этап": "Этап 1",
+            "Ответственный": "Я", "Статус": "Не начата",
+            "Зависит от / ожидаем": "Получены ФИО и адрес; часть материалов ещё нужно собрать"},
+            today, [{"№": "1", "Статус выполнения работ": "Работы выполнены"}])
+        self.assertTrue(old["Категория для брифа"].startswith("сверить"))
+        wait = brief_snapshot._annotate_task({"ID": "MOD-T-022", "Задача": "Проверить материалы",
+            "Этап": "Этап 1", "Статус": "Ожидание", "Ответственный": "Я",
+            "Зависит от / ожидаем": "Зависит от выбора нового объекта"},
+            today, [{"№": "1", "Статус выполнения работ": "Работы выполнены"}])
+        self.assertTrue(wait["Категория для брифа"].startswith("ожидание"))
 
     def test_completed_project_not_queried(self):
         with patch.object(brief_snapshot.sheets, "list_projects", return_value=[
