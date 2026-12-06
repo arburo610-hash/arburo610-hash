@@ -609,14 +609,21 @@ def apply(proposal: Proposal):
         try:
             _check_proposal_target(proposal)
             inspect_new_task(proposal.project, task)
-            ids = sheets.append_records(proposal.project, "задачи", [{
+            record = {
                 "Этап": task.stage, "Задача": task.title, "Ответственный": task.responsible,
                 "Приоритет": task.priority, "Статус": task.status,
                 "Зависит от / ожидаем": task.dependency,
                 "Следующий шаг": task.next_step,
                 "Ссылка / примечание": "Источник: сообщение дизайнера; " + task.reason
-            }], id_letter="T")
-            label = ids[0] if ids else task.title
+            }
+            ids = sheets.append_records(proposal.project, "задачи", [record], id_letter="T")
+            if len(ids) != 1:
+                raise RuntimeError("Не получен ID новой задачи")
+            observed = sheets._rows_as_dicts(_snapshot(proposal.project)[2]["задачи"])
+            matches = [r for r in observed if r.get("ID") == ids[0]]
+            if len(matches) != 1 or any(matches[0].get(k, "") != v for k, v in record.items()):
+                raise RuntimeError("Запись новой задачи требует сверки")
+            label = ids[0]
             changed.append(f"Новая задача {label}")
             log_items.append(f"Добавлена задача {label}: {task.title}")
         except Exception as exc:
