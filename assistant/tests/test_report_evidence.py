@@ -441,7 +441,7 @@ class ProjectionRetryTests(unittest.IsolatedAsyncioTestCase):
         quota.response = SimpleNamespace(status_code=429)
         thread = AsyncMock(side_effect=[quota, quota, {"changed": True}])
         sleep = AsyncMock()
-        scope = {"asyncio": SimpleNamespace(to_thread=thread, sleep=sleep), "log": Mock()}
+        scope = {"asyncio": SimpleNamespace(sleep=sleep), "background_sheets": thread, "log": Mock()}
         exec(compile(ast.Module(body=[node], type_ignores=[]), "assistant_bot.py", "exec"), scope)
         projection = Mock()
         result = await scope["refresh_projection"](projection)
@@ -461,6 +461,39 @@ class ProjectionRetryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await scope["refresh_projection"](projection)
         self.assertEqual(thread.await_count, 3)
+
+
+    async def test_foreground_before_next_background_operation(self):
+        import asyncio
+        from unittest.mock import patch
+        source = (pathlib.Path(__file__).resolve().parents[1] / "assistant_bot.py").read_text(encoding="utf-8")
+        nodes = [n for n in ast.parse(source).body
+                 if isinstance(n, ast.AsyncFunctionDef)
+                 and n.name in {"foreground_sheets", "background_sheets"}]
+        scope = {"asyncio": asyncio, "_SHEETS_OPERATION": asyncio.Lock(), "_FOREGROUND_WAITERS": 0}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "assistant_bot.py", "exec"), scope)
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        order = []
+        async def worker(fn, *args):
+            order.append(fn)
+            if fn == "first":
+                entered.set()
+                await release.wait()
+            return fn
+        with patch.object(asyncio, "to_thread", side_effect=worker):
+            first = asyncio.create_task(scope["background_sheets"]("first"))
+            await entered.wait()
+            manual = asyncio.create_task(scope["foreground_sheets"]("manual"))
+            await asyncio.sleep(0)
+            last = asyncio.create_task(scope["background_sheets"]("last"))
+            await asyncio.sleep(0)
+            self.assertEqual(order, ["first"])
+            release.set()
+            await asyncio.wait_for(asyncio.gather(first, manual, last), timeout=2)
+            self.assertEqual(order, ["first", "manual", "last"])
+            self.assertEqual(scope["_FOREGROUND_WAITERS"], 0)
+
 
 
 if __name__ == "__main__":
