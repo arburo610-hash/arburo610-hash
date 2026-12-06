@@ -29,6 +29,7 @@ class NewTask(BaseModel):
     stage: Literal["Этап 1", "Этап 2", "Этап 3", "Документы"]
     responsible: Literal["Я", "Клиент", "Визуализатор", "Чертёжник"] = "Я"
     priority: Literal["Высокий", "Средний", "Низкий"] = "Средний"
+    status: Literal["Не начата", "Ожидание"] = "Не начата"
     dependency: str = ""
     dependency_evidence: str = Field(default="", description="Verbatim quote from the new report that connects the prerequisite to this action")
     next_step: str = ""
@@ -430,6 +431,18 @@ def replace_decision_atomic(ws, grid, decision, record):
     return [new_id]
 
 
+def waiting_evidence(quote, source):
+    if not _quote_matches(quote, source):
+        return False
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", source.strip())
+    q = quote.strip().rstrip(".!").casefold().replace("ё", "е")
+    if not any(x.strip().rstrip(".!").casefold().replace("ё", "е") == q for x in sentences):
+        return False
+    if "?" in q or re.search(r"\b(?:не|возможно|вероятно|предположительно)\b", q):
+        return False
+    return bool(re.search(r"\b(?:ожидаем|ожидаю|ждем|жду|зависит от|зависят от|только после|после получения|после выбора|после согласования)\b", q))
+
+
 def prepare(proposal: Proposal, source_message: str = ""):
     """Keep independently safe edits; turn forbidden/conflicting edits into review items.
 
@@ -467,6 +480,9 @@ def prepare(proposal: Proposal, source_message: str = ""):
             if not grounded_dependency(patch.value, patch.evidence, source_message):
                 rejected.append(f"Задача #{patch.record_id}: новая зависимость не подтверждена текстом")
                 continue
+        if patch.section == "задачи" and patch.column == "Статус" and patch.value == "Ожидание" and not waiting_evidence(patch.evidence, source_message):
+            rejected.append(f"Задача #{patch.record_id}: ожидание не подтверждено")
+            continue
         if patch.section == "вопросы" and not question_evidence(patch, source_message):
             rejected.append(f"Вопрос #{patch.record_id}: нет явного основания для изменения статуса")
             continue
@@ -506,6 +522,9 @@ def prepare(proposal: Proposal, source_message: str = ""):
         except ValueError as exc:
             rejected.append(f"Новая задача «{task.title}»: {exc}")
             continue
+        if task.status == "Ожидание" and (not task.dependency or not waiting_evidence(task.dependency_evidence, source_message)):
+            rejected.append(f"Новая задача «{task.title}»: ожидание требует уточнения")
+            continue
         seen.add(title)
         unique_tasks.append(task)
     proposal.new_tasks = unique_tasks
@@ -541,6 +560,8 @@ def validate(proposal: Proposal):
             raise ValueError("Нет подтверждённого основания закрытия задачи")
         if patch.section == "задачи" and patch.column == "Зависит от / ожидаем" and not grounded_dependency(patch.value, patch.evidence, proposal.source_message):
             raise ValueError("Нет подтверждённого основания зависимости")
+        if patch.section == "задачи" and patch.column == "Статус" and patch.value == "Ожидание" and not waiting_evidence(patch.evidence, proposal.source_message):
+            raise ValueError("Нет подтверждения ожидания задачи")
         if patch.section == "вопросы" and not question_evidence(patch, proposal.source_message):
             raise ValueError("Нет подтверждённого основания изменения вопроса")
         inspect_patch(proposal.project, patch, snapshot)
@@ -549,6 +570,8 @@ def validate(proposal: Proposal):
     for task in proposal.new_tasks:
         if task.dependency and not grounded_dependency(task.dependency, task.dependency_evidence, proposal.source_message):
             raise ValueError("Нет подтверждённого основания зависимости новой задачи")
+        if task.status == "Ожидание" and (not task.dependency or not waiting_evidence(task.dependency_evidence, proposal.source_message)):
+            raise ValueError("Нет подтверждения ожидания новой задачи")
         inspect_new_task(proposal.project, task, snapshot)
     records = sheets._rows_as_dicts(snapshot[2]["решения"])
     for decision in proposal.new_decisions:
@@ -586,7 +609,7 @@ def apply(proposal: Proposal):
             inspect_new_task(proposal.project, task)
             ids = sheets.append_records(proposal.project, "задачи", [{
                 "Этап": task.stage, "Задача": task.title, "Ответственный": task.responsible,
-                "Приоритет": task.priority, "Статус": "Не начата",
+                "Приоритет": task.priority, "Статус": task.status,
                 "Зависит от / ожидаем": task.dependency,
                 "Следующий шаг": task.next_step,
                 "Ссылка / примечание": "Источник: сообщение дизайнера; " + task.reason
