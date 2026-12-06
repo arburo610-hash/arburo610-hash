@@ -594,6 +594,8 @@ async def prepare_project_report(update, context, project, facts):
             "статус «В работе». Старое поле «Статус этапа» не меняй. "
             "Конкретные новые действия предлагай в new_tasks, а не в unresolved. "
             "Не создавай дублирующие задачи и не выдумывай сроки. "
+            "Если новое действие прямо зависит от ещё не выполненного условия или ответа клиента, используй status=Ожидание, дословную dependency и полное предложение dependency_evidence. "
+            "Для существующей задачи предложи Статус=Ожидание только с дословным основанием, связывающим именно эту задачу с ожиданием. Не переводи выполненные задачи в ожидание. Не считай ожидание договорной паузой. "
             "Для обычных точечных правок выбирай только столбцы: в этапах — "
             "«Блокер / примечание», «Следующий шаг», «Статус выполнения работ», " 
             "«Статус документооборота»; в задачах — «Статус», "
@@ -707,7 +709,7 @@ async def prepare_project_report(update, context, project, facts):
             + (f"\nОснование: «{patch.evidence}»" if patch.evidence else ""))
     for task in parsed.new_tasks:
         lines.append(f"Новая задача: {task.title} ({task.stage}; {task.responsible}; "
-                     f"приоритет {task.priority}; зависимость: {task.dependency or 'нет'}; следующий шаг: {task.next_step})")
+                     f"приоритет {task.priority}; статус: {task.status}; зависимость: {task.dependency or 'нет'}; следующий шаг: {task.next_step})")
     for decision in parsed.new_decisions:
         if decision.previous_id:
             lines.append(f"Изменение решения #{decision.previous_id}: {decision.topic} ({decision.stage})\n"
