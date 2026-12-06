@@ -381,6 +381,18 @@ def decision_key(value):
     return " ".join(re.findall(r"\w+", value.casefold().replace("ё", "е")))
 
 
+def prepare_decision_content(decision, source):
+    """Use verified complete source sentence in the preview, never a paraphrase."""
+    if decision_evidence(decision, source):
+        # Preserve the exact source spelling and punctuation rather than the
+        # model's normalized quotation. Validation still runs before writing.
+        for sentence in re.split(r"(?<=[.!?])\s+|\n+", source.strip()):
+            if sentence.strip().rstrip(".!").casefold() == decision.evidence.strip().rstrip(".!").casefold():
+                decision.content = decision.evidence = sentence.strip()
+                break
+    return decision
+
+
 def inspect_new_decision(decision, source, records):
     if not decision_evidence(decision, source):
         raise ValueError("Нет явного подтверждения согласованного решения")
@@ -543,6 +555,7 @@ def prepare(proposal: Proposal, source_message: str = ""):
     decisions = []
     for decision in proposal.new_decisions:
         try:
+            prepare_decision_content(decision, source_message)
             inspect_new_decision(decision, source_message, records)
         except ValueError as exc:
             rejected.append(f"Решение «{decision.topic}»: {exc}")
