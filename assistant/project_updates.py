@@ -155,6 +155,8 @@ def inspect_patch(project_name, patch: Patch, snapshot=None, allow_unchanged=Fal
         raise ValueError(f"Запрещено изменять поле {patch.section}: {patch.column}")
     if patch.section == "задачи" and patch.column == "Статус" and patch.value not in TASK_STATUSES:
         raise ValueError("Недопустимый статус задачи")
+    if patch.section == "задачи" and patch.column == "Статус" and patch.expected in {"Готово", "Отменена"} and patch.value != patch.expected:
+        raise ValueError("Пересмотр закрытой задачи требует отдельного согласования")
     if patch.section == "вопросы" and patch.value not in {"Ожидаем", "Решён", "Закрыт без решения"}:
         raise ValueError("Недопустимый статус вопроса")
     if patch.section == "вопросы" and patch.expected in {"Решён", "Закрыт без решения"}:
@@ -378,7 +380,7 @@ def inspect_new_decision(decision, source, records):
             raise ValueError("Пустое поле или формула в решении")
     if len(decision.topic) > 180 or len(decision.content) > 1500:
         raise ValueError("Слишком длинная запись решения")
-    if not _quote_matches(decision.content, decision.evidence):
+    if decision_key(decision.content) != decision_key(decision.evidence):
         raise ValueError("Содержание решения должно быть дословным фрагментом подтверждения")
     previous_id = getattr(decision, "previous_id", "")
     if previous_id:
@@ -394,7 +396,7 @@ def inspect_new_decision(decision, source, records):
         if not re.search(r"\b(?:вместо|замен\w*|измен\w*|пересмотр\w*|поменя\w*)\b", decision.evidence.casefold()):
             raise ValueError("Нет явного указания на пересмотр решения")
     for record in records:
-        if previous_id and record.get("ID") == previous_id:
+        if previous_id and (record.get("ID") == previous_id or record.get("Статус записи") in {"Заменено", "Отменено"}):
             continue
         if (decision_key(record.get("Тема", "")) == decision_key(decision.topic)
                 or decision_key(record.get("Решение / изменение", "")) == decision_key(decision.content)):
