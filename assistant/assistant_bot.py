@@ -760,9 +760,9 @@ def spoken_report_command(message):
     """Recognize only standalone commands, never a phrase embedded in facts."""
     q = re.sub(r"[.!?]+$", "", message.strip().casefold()).strip().replace("ё", "е")
     q = " ".join(q.split())
-    if q in {"отмена отчета", "отменить отчет", "отчет отмена"}:
+    if q in {"отмена отчета", "отменить отчет", "отмени отчет", "отчет отмена"}:
         return ("cancel", "")
-    match = re.fullmatch(r"(?:обновить проект|обновить|начать отчет по проекту|начать отчет по|начать отчет) (?:жк )?(мод|остров|острову)", q)
+    match = re.fullmatch(r"(?:обнови(?:ть)?(?: проект)?|(?:начать|начни) отчет(?: по(?: проекту)?)?) (?:жк )?(мод|остров|острову)", q)
     if match:
         return ("start", "МОД" if match.group(1) == "мод" else "ОСТРОВ")
     return None
