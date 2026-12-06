@@ -6,6 +6,7 @@ on:
       - feature/secure-inbox-photos
       - feature/gpt-stage-calendar
       - feature/migration-2026-12-05
+      - feature/migration-completion-fix-2026-12-06
     paths:
       - 'assistant/**/*.py'
       - '.github/workflows/inbox-checks.yml'
