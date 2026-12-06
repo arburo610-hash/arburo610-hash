@@ -439,25 +439,14 @@ def brief_request():
 
 
 def compile_verified_brief():
-    """Take a fresh read-only snapshot and summarize without tool write access."""
-    snapshot = brief_snapshot.gather()
-    request = brief_snapshot.prompt(snapshot)
-    # No LLM tool calls: only the preflighted, source-backed snapshot.
-    answer = gpt_backend.ask(
-        [], request,
-        "Ты — рабочий ассистент дизайнера. Пересказывай только предоставленные "
-        "данные снимка. Различай задачи, решения, вопросы, изменения, ожидания. "
-        "Недоступность таблицы означает отсутствие подтверждения, а не отсутствие задач. "
-        "Ничего не создавай и не меняй.",
-        [], lambda *_: None, max_rounds=1
-    )
-    return brief_snapshot.mark_verified_brief(answer, snapshot)
+    """Render a fresh read-only snapshot without generative reinterpretation."""
+    return brief_snapshot.render_brief(brief_snapshot.gather())
 
 
 async def brief(update: Update, context: ContextTypes.DEFAULT_TYPE, route="command"):
     if not allowed(update):
         return
-    log.info("management_route=verified_brief source=%s version=v3", route)
+    log.info("management_route=verified_brief source=%s version=v4", route)
     await update.message.reply_text(
         "Сверяю текущие этапы, задачи и ожидания. Бриф формируется только по данным таблиц."
     )
