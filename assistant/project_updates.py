@@ -40,6 +40,8 @@ class NewDecision(BaseModel):
     topic: str
     content: str
     evidence: str
+    previous_id: str = ""
+    previous_content: str = ""
 
 
 class Proposal(BaseModel):
@@ -377,10 +379,55 @@ def inspect_new_decision(decision, source, records):
         raise ValueError("Слишком длинная запись решения")
     if not _quote_matches(decision.content, decision.evidence):
         raise ValueError("Содержание решения должно быть дословным фрагментом подтверждения")
+    previous_id = getattr(decision, "previous_id", "")
+    if previous_id:
+        previous = [r for r in records if r.get("ID") == previous_id]
+        if len(previous) != 1 or previous[0].get("Статус записи") != "Актуально":
+            raise ValueError("Исходное решение отсутствует или уже не актуально")
+        if previous[0].get("Решение / изменение") != decision.previous_content:
+            raise ValueError("Исходное решение изменилось")
+        if decision_key(previous[0].get("Тема", "")) != decision_key(decision.topic):
+            raise ValueError("Тема изменения должна совпадать с исходным решением")
+        if decision_key(decision.previous_content) == decision_key(decision.content):
+            raise ValueError("Содержание решения не изменилось")
+        if not re.search(r"\b(?:вместо|замен\w*|измен\w*|пересмотр\w*|поменя\w*)\b", decision.evidence.casefold()):
+            raise ValueError("Нет явного указания на пересмотр решения")
     for record in records:
+        if previous_id and record.get("ID") == previous_id:
+            continue
         if (decision_key(record.get("Тема", "")) == decision_key(decision.topic)
                 or decision_key(record.get("Решение / изменение", "")) == decision_key(decision.content)):
             raise ValueError("Похожее решение уже записано; изменение требует отдельной процедуры")
+
+
+def replace_decision_atomic(ws, grid, decision, record):
+    """Update old status and append linked record in one Sheets batchUpdate."""
+    header = grid[0]
+    required = {"ID", "Статус записи", *record.keys()}
+    if not required.issubset(header) or len(header) != len(set(header)):
+        raise ValueError("Неожиданные заголовки реестра решений")
+    matches = [i for i, row in enumerate(grid[1:], 1) if row and row[0] == decision.previous_id]
+    if len(matches) != 1 or header[0] != "ID":
+        raise ValueError("Не найден единственный исходный ID")
+    prefix = re.fullmatch(r"(.*R-)(\d+)", decision.previous_id)
+    if not prefix:
+        raise ValueError("Неожиданный формат ID решения")
+    ids = {row[0] for row in grid[1:] if row and row[0]}
+    numbers = [int(x[len(prefix.group(1)):]) for x in ids if x.startswith(prefix.group(1)) and x[len(prefix.group(1)):].isdigit()]
+    new_id = prefix.group(1) + str(max(numbers) + 1).zfill(len(prefix.group(2)))
+    if new_id in ids:
+        raise ValueError("Повторный ID решения")
+    record = {**record, "ID": new_id}
+    cell = lambda value: {"userEnteredValue": {"stringValue": value}}
+    requests = [
+        {"updateCells": {"start": {"sheetId": ws.id, "rowIndex": matches[0], "columnIndex": header.index("Статус записи")},
+                         "rows": [{"values": [cell("Заменено")]}], "fields": "userEnteredValue"}},
+        {"appendCells": {"sheetId": ws.id, "rows": [{"values": [cell(record.get(h, "")) for h in header]}],
+                         "fields": "userEnteredValue"}},
+    ]
+    ws.spreadsheet.batch_update({"requests": requests})
+    sheets._cache.clear()
+    return [new_id]
 
 
 def prepare(proposal: Proposal, source_message: str = ""):
@@ -555,7 +602,8 @@ def apply(proposal: Proposal):
     for decision in proposal.new_decisions:
         try:
             _check_proposal_target(proposal)
-            records = sheets._rows_as_dicts(_snapshot(proposal.project)[2]["решения"])
+            snapshot = _snapshot(proposal.project)
+            records = sheets._rows_as_dicts(snapshot[2]["решения"])
             inspect_new_decision(decision, proposal.source_message, records)
             record = {
                 "Дата": datetime.datetime.now(ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y"),
@@ -564,13 +612,23 @@ def apply(proposal: Proposal):
                 "Статус записи": "Актуально",
                 "Источник / ссылка": "Подтверждённый отчёт: " + decision.evidence,
             }
-            ids = sheets.append_records(proposal.project, "решения", [record], id_letter="R")
+            if decision.previous_id:
+                record["Тип записи"] = "Изменение"
+                record["Предыдущее решение ID"] = decision.previous_id
+                ids = replace_decision_atomic(snapshot[1]["решения"], snapshot[2]["решения"], decision, record)
+            else:
+                ids = sheets.append_records(proposal.project, "решения", [record], id_letter="R")
             if len(ids) != 1:
                 raise RuntimeError("Не получен ID решения")
             observed = sheets._rows_as_dicts(_snapshot(proposal.project)[2]["решения"])
             matches = [r for r in observed if r.get("ID") == ids[0]]
             if len(matches) != 1 or any(matches[0].get(k) != v for k, v in record.items()):
                 raise RuntimeError("Запись решения не подтверждена")
+            if decision.previous_id:
+                prior = [r for r in observed if r.get("ID") == decision.previous_id]
+                if len(prior) != 1 or prior[0].get("Статус записи") != "Заменено" or prior[0].get("Решение / изменение") != decision.previous_content:
+                    raise RuntimeError("Замена исходного решения не подтверждена")
+                log_items.append(f"Решение {decision.previous_id} заменено на {ids[0]}")
             changed.append(f"Новое решение {ids[0]}")
             log_items.append(f"Добавлено решение {ids[0]}: {decision.content}")
         except Exception as exc:
