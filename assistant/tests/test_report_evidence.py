@@ -11,7 +11,7 @@ SOURCE = (pathlib.Path(__file__).resolve().parents[1] / "project_updates.py").re
 tree = ast.parse(SOURCE)
 names = {"_quote_matches", "literal_completion_quote", "completion_diagnostic",
          "completion_evidence", "redundant_stage_note", "grounded_dependency",
-         "advance_dependency_key", "redundant_advance_dependency"}
+         "advance_dependency_key", "redundant_advance_dependency", "question_evidence"}
 module = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names], type_ignores=[])
 ns = {"re": re}
 exec(compile(module, "project_updates.py", "exec"), ns)
@@ -165,6 +165,24 @@ class ReportEvidenceTests(unittest.TestCase):
             ("приняты", "Решения обсуждались."),
         ):
             self.assertFalse(completion(quote, source), (quote, source))
+
+    def test_question_status_evidence(self):
+        check = ns["question_evidence"]
+        cases = [
+            ("Решён", "Расположение гардеробной согласовано.", True),
+            ("Решён", "Расположение гардеробной пока не согласовано.", False),
+            ("Решён", "Этап 1 завершён.", False),
+            ("Ожидаем", "Ожидаем ответ заказчицы по выбору квартиры.", True),
+            ("Закрыт без решения", "Вопрос о дозамерах прежней квартиры потерял актуальность.", True),
+            ("Закрыт без решения", "Возможно, вопрос потерял актуальность.", False),
+            ("Закрыт без решения", "Заказчица рассматривает другую квартиру.", False),
+        ]
+        for value, evidence, expected in cases:
+            with self.subTest(value=value, evidence=evidence):
+                self.assertEqual(check(SimpleNamespace(value=value, evidence=evidence), evidence), expected)
+        self.assertFalse(check(SimpleNamespace(value="Закрыт без решения",
+            evidence="вопрос потерял актуальность"), "Возможно, вопрос потерял актуальность."))
+        self.assertFalse(check(SimpleNamespace(value="Ожидаем", evidence="Жду ответ."), "Ответ получен."))
 
     def test_negated_completion(self):
         self.assertFalse(completion("не передала планировку", "не передала планировку"))
