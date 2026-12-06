@@ -11,7 +11,7 @@ SOURCE = (pathlib.Path(__file__).resolve().parents[1] / "project_updates.py").re
 tree = ast.parse(SOURCE)
 names = {"_quote_matches", "literal_completion_quote", "completion_diagnostic",
          "completion_evidence", "redundant_stage_note", "grounded_dependency",
-         "advance_dependency_key", "redundant_advance_dependency", "question_evidence", "decision_evidence", "decision_key", "inspect_new_decision"}
+         "advance_dependency_key", "redundant_advance_dependency", "question_evidence", "decision_evidence", "decision_key", "inspect_new_decision", "replace_decision_atomic"}
 module = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names], type_ignores=[])
 ns = {"re": re}
 exec(compile(module, "project_updates.py", "exec"), ns)
@@ -208,6 +208,45 @@ class ReportEvidenceTests(unittest.TestCase):
         for content in ("=1+1", "Заказчица согласовала тёмную отделку."):
             with self.assertRaises(ValueError):
                 check(SimpleNamespace(topic="Цвет", content=content, evidence=report), report, [])
+
+    def test_decision_replacement_and_stale_record(self):
+        check = ns["inspect_new_decision"]
+        report = "Заказчица согласовала светлую отделку вместо темной."
+        old = {"ID": "MOD-R-023", "Тема": "Отделка",
+               "Статус записи": "Актуально", "Решение / изменение": "Темная отделка"}
+        decision = SimpleNamespace(topic="Отделка", content=report, evidence=report,
+                                   previous_id="MOD-R-023", previous_content="Темная отделка")
+        check(decision, report, [old])
+        for records in ([], [{**old, "Статус записи": "Заменено"}],
+                        [{**old, "Решение / изменение": "Другая отделка"}], [old, old]):
+            with self.assertRaises(ValueError):
+                check(decision, report, records)
+        decision.evidence = decision.content = "Заказчица согласовала светлую отделку."
+        with self.assertRaises(ValueError):
+            check(decision, decision.evidence, [old])
+
+    def test_atomic_decision_replacement_payload(self):
+        from unittest.mock import Mock, patch
+        ws = Mock()
+        ws.id = 42
+        grid = [["ID", "Тема", "Статус записи", "Предыдущее решение ID"],
+                ["MOD-R-023", "Отделка", "Актуально", ""],
+                ["MOD-R-029", "Мебель", "Актуально", ""]]
+        record = {"Тема": "Отделка", "Статус записи": "Актуально",
+                  "Предыдущее решение ID": "MOD-R-023"}
+        decision = SimpleNamespace(previous_id="MOD-R-023")
+        with patch.dict(ns, {"sheets": SimpleNamespace(_cache={})}):
+            ids = ns["replace_decision_atomic"](ws, grid, decision, record)
+        self.assertEqual(ids, ["MOD-R-030"])
+        ws.spreadsheet.batch_update.assert_called_once()
+        requests = ws.spreadsheet.batch_update.call_args.args[0]["requests"]
+        self.assertEqual(len(requests), 2)
+        update = requests[0]["updateCells"]
+        self.assertEqual(update["start"], {"sheetId": 42, "rowIndex": 1, "columnIndex": 2})
+        self.assertEqual(update["rows"][0]["values"][0]["userEnteredValue"]["stringValue"], "Заменено")
+        cells = requests[1]["appendCells"]["rows"][0]["values"]
+        self.assertEqual([c["userEnteredValue"]["stringValue"] for c in cells],
+                         ["MOD-R-030", "Отделка", "Актуально", "MOD-R-023"])
 
     def test_negated_completion(self):
         self.assertFalse(completion("не передала планировку", "не передала планировку"))
