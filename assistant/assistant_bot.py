@@ -604,7 +604,7 @@ async def prepare_project_report(update, context, project, facts):
             "Не закрывай вопросы только по факту окончания этапа или возможной смены квартиры. "
             "Не изменяй закрытые вопросы и не перезаписывай существующие решения. Новые явно согласованные решения предложи в new_decisions.  "
             "Для new_decisions укажи stage, краткую тему topic, content как дословное полное утверждение о конкретном согласованном решении и evidence как полное предложение из отчёта. "
-            "Сверь тему и смысл со всеми существующими решениями; не дублируй их. Изменение прежнего решения, неоднозначное согласие, пожелание или вариант для обсуждения оставь в unresolved. "
+            "Сверь тему и смысл со всеми существующими решениями; не дублируй их. Для явно согласованной замены прежнего решения используй new_decisions: previous_id — ID актуального решения, previous_content — его точное прежнее содержание, topic — прежняя тема. В evidence должно быть явное указание на изменение и подтверждение нового решения. Неоднозначное согласие, пожелание или вариант для обсуждения оставь в unresolved. "
             "НЕ предлагай изменения статуса этапа, акта, аванса, дат или согласований "
             "как обычную правку: такие события опиши отдельно в unresolved "
             "как требующие специального подтверждения и отдельного механизма. "
@@ -709,8 +709,13 @@ async def prepare_project_report(update, context, project, facts):
         lines.append(f"Новая задача: {task.title} ({task.stage}; {task.responsible}; "
                      f"приоритет {task.priority}; зависимость: {task.dependency or 'нет'}; следующий шаг: {task.next_step})")
     for decision in parsed.new_decisions:
-        lines.append(f"Новое решение: {decision.topic} ({decision.stage})\n"
-                     f"Содержание: {decision.content}\nОснование: «{decision.evidence}»")
+        if decision.previous_id:
+            lines.append(f"Изменение решения #{decision.previous_id}: {decision.topic} ({decision.stage})\n"
+                         f"Было: {decision.previous_content}\nСтанет: {decision.content}\n"
+                         f"Прежняя запись: Заменено; новая: Актуально\nОснование: «{decision.evidence}»")
+        else:
+            lines.append(f"Новое решение: {decision.topic} ({decision.stage})\n"
+                         f"Содержание: {decision.content}\nОснование: «{decision.evidence}»")
     if parsed.unchanged:
         lines.append("Уже учтено, запись не требуется:")
         lines.extend("• " + x[:230] for x in parsed.unchanged)
