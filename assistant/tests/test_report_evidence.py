@@ -346,7 +346,7 @@ class ReportEvidenceTests(unittest.TestCase):
 class SpokenReportCommandTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         source = (pathlib.Path(__file__).resolve().parents[1] / "assistant_bot.py").read_text(encoding="utf-8")
-        names = {"spoken_report_command", "handle_spoken_report_command"}
+        names = {"spoken_report_command", "handle_spoken_report_command", "report_mode", "report_mode_button", "project_update_draft"}
         module = ast.Module(body=[n for n in ast.parse(source).body
                                   if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                                   and n.name in names], type_ignores=[])
@@ -360,12 +360,16 @@ class SpokenReportCommandTests(unittest.IsolatedAsyncioTestCase):
                                ("Обновить ОСТРОВ!", "ОСТРОВ"),
                                ("Обнови проект мод.", "МОД"),
                                ("Обнови МОД", "МОД"),
+                               ("Обновим МОД", "МОД"),
+                               ("Отчёт МОД", "МОД"),
+                               ("Отчёт по МОД", "МОД"),
+                               ("Отчёт по Острову", "ОСТРОВ"),
                                ("Начни отчёт по МОД", "МОД"),
                                ("Обнови проект ЖК Остров", "ОСТРОВ")):
             self.assertEqual(parse(phrase), ("start", target))
         self.assertEqual(parse("Отмена отчёта."), ("cancel", ""))
         self.assertEqual(parse("Отмени отчёт"), ("cancel", ""))
-        for phrase in ("Отчёт МОД", "Что сейчас по МОД?", "Дай сводку по всем проектам",
+        for phrase in ("Обнови комод", "В новой моды", "Что сейчас по МОД?", "Дай сводку по всем проектам",
                        "Нужно обновить проект МОД после согласования",
                        "Обновить проект МОД. Планировка согласована.",
                        "Обнови проект МОД, планировка согласована.",
@@ -390,6 +394,39 @@ class SpokenReportCommandTests(unittest.IsolatedAsyncioTestCase):
         context.chat_data.clear()
         self.ns["allowed"] = lambda update: False
         self.assertFalse(await handle(update, context, "Обновить проект МОД"))
+        self.assertNotIn("report_project", context.chat_data)
+
+
+    async def test_unified_commands_and_buttons(self):
+        from unittest.mock import AsyncMock
+        update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+        context = SimpleNamespace(chat_data={})
+        self.ns["command_args"] = lambda update: "МОД"
+        self.ns["prepare_project_report"] = AsyncMock()
+        await self.ns["project_update_draft"](update, context)
+        self.assertEqual(context.chat_data["report_project"], "МОД")
+        self.ns["command_args"] = lambda update: "ОСТРОВ"
+        await self.ns["report_mode"](update, context)
+        self.assertEqual(context.chat_data["report_project"], "МОД")
+        query = SimpleNamespace(data="report_mode:ОСТРОВ", answer=AsyncMock(),
+                                message=update.message)
+        callback = SimpleNamespace(callback_query=query)
+        await self.ns["report_mode_button"](callback, context)
+        self.assertEqual(context.chat_data["report_project"], "МОД")
+        query.data = "report_mode:cancel"
+        await self.ns["report_mode_button"](callback, context)
+        self.assertNotIn("report_project", context.chat_data)
+        query.data = "report_mode:ОСТРОВ"
+        await self.ns["report_mode_button"](callback, context)
+        self.assertEqual(context.chat_data["report_project"], "ОСТРОВ")
+        self.ns["command_args"] = lambda update: "МОД | Факты"
+        await self.ns["project_update_draft"](update, context)
+        self.ns["prepare_project_report"].assert_not_awaited()
+        context.chat_data.clear()
+        await self.ns["project_update_draft"](update, context)
+        self.ns["prepare_project_report"].assert_awaited_once_with(update, context, "МОД", "Факты")
+        context.chat_data["visit"] = True
+        await self.ns["report_mode_button"](callback, context)
         self.assertNotIn("report_project", context.chat_data)
 
 
