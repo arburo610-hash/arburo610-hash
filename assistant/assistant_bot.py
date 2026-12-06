@@ -1208,19 +1208,29 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
     except Exception:
         log.exception("Telegram acknowledgement failed after durable project write")
     if proposal.project in (gantt_sync.PROJECT, gantt_sync.MOD_PROJECT):
-        results = []
-        projections = (("Пульт", gantt_sync.sync_summary), ("Гант", gantt_sync.sync)) if proposal.project == gantt_sync.PROJECT else (("Пульт", gantt_sync.sync_mod_summary), ("Гант", gantt_sync.sync_mod_gantt))
-        for label, fn in projections:
-            try:
-                await refresh_projection(fn)
-                results.append(label + ": проверен и актуален")
-            except Exception:
-                log.exception("Test projection failed after durable report: %s", label)
-                results.append(label + ": требуется проверка")
+        # Durable source write is complete. Job queue work must not hold the
+        # sequential Telegram update handler while waiting on Sheets quota.
         await context.bot.send_message(update.effective_chat.id,
-            "Отчёт сохранён. Панель пересчитывается формулами.\n" + "\n".join(results)
-            + "\nПри сбое повторять запись отчёта не нужно.")
- 
+            "Отчёт сохранён. Панель пересчитывается формулами. Пульт и Гант обновляются отдельно. Повторять отчёт не нужно.")
+        context.job_queue.run_once(report_projection_job, when=5,
+            data={"project": proposal.project, "chat_id": update.effective_chat.id})
+
+
+async def report_projection_job(context):
+    project = context.job.data["project"]
+    chat_id = context.job.data["chat_id"]
+    projections = (("Пульт", gantt_sync.sync_summary), ("Гант", gantt_sync.sync)) if project == gantt_sync.PROJECT else (("Пульт", gantt_sync.sync_mod_summary), ("Гант", gantt_sync.sync_mod_gantt))
+    results = []
+    for label, fn in projections:
+        try:
+            await refresh_projection(fn)
+            results.append(label + ": проверен и актуален")
+        except Exception:
+            log.exception("Test projection failed after durable report: %s", label)
+            results.append(label + ": требуется проверка")
+    await context.bot.send_message(chat_id, project + " — синхронизация:\n" + "\n".join(results)
+        + "\nПри сбое повторять запись отчёта не нужно.")
+
 
 # ---------- Режим выезда ----------
 
