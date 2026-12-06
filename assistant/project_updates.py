@@ -87,7 +87,7 @@ def _snapshot(project_name):
     contour, project, sheet_id = _report_target(project_name)
     book = sheets._gc().open_by_key(sheet_id)
     worksheets = book.worksheets()
-    sections = ("этапы", "задачи", "журнал")
+    sections = ("этапы", "задачи", "журнал", "решения", "вопросы")
     tabs = {}
     for section in sections:
         matches = [w for w in worksheets if w.title.startswith(sheets.SECTIONS[section])]
@@ -112,7 +112,7 @@ def context_for(project_name):
     contour, _, sheet_id = _report_target(project["Проект"])
     result = {"проект": project.get("Проект"), "project_id": sheet_id, "pult_id": contour.pult_id, "пульт": {
         "Статус": project.get("Статус"), "Текущий этап / период": project.get("Текущий этап / период")}}
-    for section in ("этапы", "задачи", "журнал"):
+    for section in ("этапы", "задачи", "журнал", "решения", "вопросы"):
         records = sheets._rows_as_dicts(grids[section])
         result[section] = records[-12:] if section == "журнал" else records
     return result
