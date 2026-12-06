@@ -209,6 +209,25 @@ class ReportEvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(SimpleNamespace(topic="Цвет", content=content, evidence=report), report, [])
 
+    def test_live_mod_final_layout_approval(self):
+        quote = "Заказчица согласовала итоговое планировочное решение по первоначальной квартире ЖК МОД."
+        report = quote + " Это решение относится к первоначальному объекту. При смене квартиры его актуальность необходимо проверить отдельно."
+        decision = SimpleNamespace(topic="Согласование итоговой планировки", content=quote, evidence=quote)
+        old = {"ID": "MOD-R-020", "Тема": "Текущий статус планировочного решения",
+               "Статус записи": "Актуально",
+               "Решение / изменение": "Первое планировочное решение передано заказчице 21.09.2026; получены подробные комментарии. Следующая работа — внести правки и перейти к детальному обсуждению."}
+        check = ns["inspect_new_decision"]
+        check(decision, report, [old])
+        duplicate = {"ID": "MOD-R-023", "Тема": "Итоговая планировка",
+                     "Статус записи": "Актуально", "Решение / изменение": quote}
+        with self.assertRaises(ValueError):
+            check(decision, report, [old, duplicate])
+        for rejected in ("Заказчица не согласовала итоговое планировочное решение.",
+                         "Заказчица возможно согласовала итоговое планировочное решение.",
+                         "Заказчица согласовала итоговое планировочное решение?"):
+            with self.assertRaises(ValueError):
+                check(SimpleNamespace(topic=decision.topic, content=rejected, evidence=rejected), rejected, [old])
+
     def test_decision_replacement_and_stale_record(self):
         check = ns["inspect_new_decision"]
         report = "Заказчица согласовала светлую отделку вместо темной."
