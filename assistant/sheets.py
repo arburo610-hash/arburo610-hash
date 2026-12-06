@@ -6,6 +6,8 @@ import json
 import os
 import re
 import time
+import threading
+from collections import deque
 
 import gspread
 import contour_config
@@ -72,16 +74,50 @@ _client = None
 _cache = {}
 
 
+_client_lock = threading.Lock()
+_request_lock = threading.Lock()
+_read_requests = deque()
+_write_requests = deque()
+
+
+def _pace_request(method):
+    """Bound each process's Sheets calls, retaining quota headroom for other clients.
+    Called only from synchronous Google workers; no automatic replay of requests.
+    """
+    reads = str(method).lower() in {"get", "head"}
+    queue = _read_requests if reads else _write_requests
+    limit = 35 if reads else 30
+    while True:
+        with _request_lock:
+            now = time.monotonic()
+            while queue and now - queue[0] >= 60:
+                queue.popleft()
+            if len(queue) < limit:
+                queue.append(now)
+                return
+            delay = max(0.01, 60 - (now - queue[0]))
+        time.sleep(delay)
+
+
 def _gc():
     global _client
-    if _client is None:
-        raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON")  # содержимое ключа целиком — удобно для Railway
-        if raw:
-            _client = gspread.service_account_from_dict(json.loads(raw))
-        else:
-            path = os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE", "service_account.json")
-            _client = gspread.service_account(filename=path)
-    return _client
+    with _client_lock:
+        if _client is None:
+            raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON")
+            if raw:
+                client = gspread.service_account_from_dict(json.loads(raw))
+            else:
+                path = os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE", "service_account.json")
+                client = gspread.service_account(filename=path)
+            original = client.http_client.request
+
+            def paced_request(method, endpoint, *args, **kwargs):
+                _pace_request(method)
+                return original(method, endpoint, *args, **kwargs)
+
+            client.http_client.request = paced_request
+            _client = client
+        return _client
 
 
 def _cached(key, loader):
