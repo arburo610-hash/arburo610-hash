@@ -11,7 +11,7 @@ SOURCE = (pathlib.Path(__file__).resolve().parents[1] / "project_updates.py").re
 tree = ast.parse(SOURCE)
 names = {"_quote_matches", "literal_completion_quote", "completion_diagnostic",
          "completion_evidence", "redundant_stage_note", "grounded_dependency",
-         "advance_dependency_key", "redundant_advance_dependency", "question_evidence"}
+         "advance_dependency_key", "redundant_advance_dependency", "question_evidence", "decision_evidence", "decision_key", "inspect_new_decision"}
 module = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names], type_ignores=[])
 ns = {"re": re}
 exec(compile(module, "project_updates.py", "exec"), ns)
@@ -183,6 +183,27 @@ class ReportEvidenceTests(unittest.TestCase):
         self.assertFalse(check(SimpleNamespace(value="Закрыт без решения",
             evidence="вопрос потерял актуальность"), "Возможно, вопрос потерял актуальность."))
         self.assertFalse(check(SimpleNamespace(value="Ожидаем", evidence="Жду ответ."), "Ответ получен."))
+
+    def test_new_decision_evidence_and_duplicates(self):
+        check = ns["inspect_new_decision"]
+        report = "Заказчица согласовала светлую отделку."
+        decision = SimpleNamespace(topic="Цвет отделки", content=report, evidence=report)
+        check(decision, report, [])
+        for records in (
+            [{"Тема": "цвет отделки", "Решение / изменение": "Другой цвет"}],
+            [{"Тема": "Палитра", "Решение / изменение": report.rstrip(".")}],
+        ):
+            with self.assertRaises(ValueError):
+                check(decision, report, records)
+        for quote in ("Заказчица хочет рассмотреть светлую отделку.",
+                      "Заказчица пока не согласовала светлую отделку.",
+                      "Возможно, заказчица согласовала светлую отделку.",
+                      "Заказчица согласовала светлую отделку?"):
+            with self.assertRaises(ValueError):
+                check(SimpleNamespace(topic="Цвет", content=quote, evidence=quote), quote, [])
+        for content in ("=1+1", "Заказчица согласовала тёмную отделку."):
+            with self.assertRaises(ValueError):
+                check(SimpleNamespace(topic="Цвет", content=content, evidence=report), report, [])
 
     def test_negated_completion(self):
         self.assertFalse(completion("не передала планировку", "не передала планировку"))
