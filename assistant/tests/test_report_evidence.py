@@ -316,12 +316,18 @@ class SpokenReportCommandTests(unittest.IsolatedAsyncioTestCase):
         parse = self.ns["spoken_report_command"]
         for phrase, target in (("Обновить проект МОД.", "МОД"),
                                ("Начать отчёт по ЖК Острову", "ОСТРОВ"),
-                               ("Обновить ОСТРОВ!", "ОСТРОВ")):
+                               ("Обновить ОСТРОВ!", "ОСТРОВ"),
+                               ("Обнови проект мод.", "МОД"),
+                               ("Обнови МОД", "МОД"),
+                               ("Начни отчёт по МОД", "МОД"),
+                               ("Обнови проект ЖК Остров", "ОСТРОВ")):
             self.assertEqual(parse(phrase), ("start", target))
         self.assertEqual(parse("Отмена отчёта."), ("cancel", ""))
+        self.assertEqual(parse("Отмени отчёт"), ("cancel", ""))
         for phrase in ("Отчёт МОД", "Что сейчас по МОД?", "Дай сводку по всем проектам",
                        "Нужно обновить проект МОД после согласования",
                        "Обновить проект МОД. Планировка согласована.",
+                       "Обнови проект МОД, планировка согласована.",
                        "Обновить проект Гранат", "Не обновлять проект МОД"):
             self.assertIsNone(parse(phrase), phrase)
 
@@ -330,7 +336,7 @@ class SpokenReportCommandTests(unittest.IsolatedAsyncioTestCase):
         handle = self.ns["handle_spoken_report_command"]
         update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
         context = SimpleNamespace(chat_data={})
-        self.assertTrue(await handle(update, context, "Обновить проект МОД"))
+        self.assertTrue(await handle(update, context, "Обнови проект мод."))
         self.assertEqual(context.chat_data["report_project"], "МОД")
         self.assertTrue(await handle(update, context, "Обновить проект ОСТРОВ"))
         self.assertEqual(context.chat_data["report_project"], "МОД")
