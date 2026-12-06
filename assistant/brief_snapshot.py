@@ -125,16 +125,18 @@ def _annotate_task(row, today, stages=()):
     next_step = str(row.get("Следующий шаг", ""))
     waiting = (
         str(row.get("Статус", "")).casefold() == "ожидание"
-        or bool(re.search(r"\b(?:ожидаем|ожидается|жд[её]м|только после|после получения|после подтверждения|при получении)\b", dependency + " " + next_step, re.I))
+        or bool(re.search(r"\b(?:ожидаем|ожидается|жд[её]м|только после|после получения|после подтверждения|при получении|зависит от выбора|зависит от решения|после выбора|после согласования)\b", dependency + " " + next_step, re.I))
     )
     prep = "подготовка к этапу" in stage_label or bool(re.search(r"приступить к разработке планировоч|систематизировать ответы анкеты|создать файл проекта", title))
     owner = str(row.get("Ответственный", "")).strip().casefold()
-    if completed_stage and prep:
-        category = "сверить старую подготовительную задачу; не повторять и не закрывать автоматически"
+    administrative = bool(re.search(r"документ|срок|договор|акт\b|акта\b|чек\b|оплат|аванс", title + " " + stage_label))
+    if waiting:
+        category = "ожидание или условное действие; проверить основание перед стартом"
+        result["Срок приходится на дату брифа"] = False
+    elif completed_stage and (prep or not administrative):
+        category = "сверить старую задачу завершённого этапа; не повторять и не закрывать автоматически"
     elif (due and due[1] < today) or (stale_words and not confirmed_today):
         category = "сверить актуальность старого срока или следующего шага"
-    elif waiting:
-        category = "ожидание или условное действие; проверить основание перед стартом"
     elif owner not in {"я", "дизайнер"}:
         category = "другой или неуточнённый ответственный; не назначать дизайнеру"
     elif confirmed_today:
