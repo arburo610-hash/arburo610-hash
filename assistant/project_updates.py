@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 import sheets
 
 class Patch(BaseModel):
-    section: Literal["этапы", "задачи"]
+    section: Literal["этапы", "задачи", "вопросы"]
     record_id: str = Field(description="For stages use their № (1/2/3); for tasks use existing ID")
     column: str = Field(description="Exact column heading from the selected project sheet")
     expected: str = Field(description="Existing value exactly as read, or blank")
@@ -49,6 +49,7 @@ class Proposal(BaseModel):
 ALLOWED_FIELDS = {
     "этапы": {"Блокер / примечание", "Следующий шаг", "Статус выполнения работ", "Статус документооборота"},
     "задачи": {"Статус", "Следующий шаг", "Зависит от / ожидаем"},
+    "вопросы": {"Статус"},
 }
 TASK_STATUSES = {"Не начата", "В работе", "Ожидание", "Готово", "Отменена"}
 WORK_STATUSES = {"Не начат", "В работе", "Работы выполнены"}
@@ -143,6 +144,10 @@ def inspect_patch(project_name, patch: Patch, snapshot=None, allow_unchanged=Fal
         raise ValueError(f"Запрещено изменять поле {patch.section}: {patch.column}")
     if patch.section == "задачи" and patch.column == "Статус" and patch.value not in TASK_STATUSES:
         raise ValueError("Недопустимый статус задачи")
+    if patch.section == "вопросы" and patch.value not in {"Ожидаем", "Решён", "Закрыт без решения"}:
+        raise ValueError("Недопустимый статус вопроса")
+    if patch.section == "вопросы" and patch.expected in {"Решён", "Закрыт без решения"}:
+        raise ValueError("Пересмотр закрытого вопроса требует отдельного согласования")
     if patch.section == "этапы":
         if patch.column == "Статус выполнения работ" and patch.value not in WORK_STATUSES:
             raise ValueError("Недопустимый производственный статус")
@@ -317,6 +322,27 @@ def redundant_advance_dependency(patch):
     return old is not None and old == advance_dependency_key(patch.value)
 
 
+def question_evidence(patch, source):
+    """Conservative explicit evidence; user still reviews the exact question."""
+    q = patch.evidence.strip()
+    if not q or not _quote_matches(q, source):
+        return False
+    if patch.value == "Решён":
+        return completion_evidence(q, source)
+    # Require the full standalone sentence, not an extracted fragment.
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", source.strip())
+    if not any(x.strip().rstrip(".!").casefold() == q.rstrip(".!").casefold() for x in sentences):
+        return False
+    norm = q.casefold().replace("ё", "е")
+    if "?" in norm or re.search(r"\b(?:если|возможно|вероятно|может|не|пока не)\b", norm):
+        return False
+    if patch.value == "Закрыт без решения":
+        return bool(re.search(r"\b(?:потерял[аио]? актуальность|утратил[аио]? актуальность|неактуален|неактуальна|неактуально|отпала необходимость)\b", norm))
+    if patch.value == "Ожидаем":
+        return bool(re.search(r"\b(?:ожидаем|ожидаю|ждем|жду)\b", norm))
+    return False
+
+
 def prepare(proposal: Proposal, source_message: str = ""):
     """Keep independently safe edits; turn forbidden/conflicting edits into review items.
 
@@ -354,6 +380,9 @@ def prepare(proposal: Proposal, source_message: str = ""):
             if not grounded_dependency(patch.value, patch.evidence, source_message):
                 rejected.append(f"Задача #{patch.record_id}: новая зависимость не подтверждена текстом")
                 continue
+        if patch.section == "вопросы" and not question_evidence(patch, source_message):
+            rejected.append(f"Вопрос #{patch.record_id}: нет явного основания для изменения статуса")
+            continue
         if patch.column not in ALLOWED_FIELDS[patch.section]:
             rejected.append(
                 f"{patch.section} #{patch.record_id}: изменение «{patch.column}» "
@@ -414,6 +443,8 @@ def validate(proposal: Proposal):
             raise ValueError("Нет подтверждённого основания закрытия задачи")
         if patch.section == "задачи" and patch.column == "Зависит от / ожидаем" and not grounded_dependency(patch.value, patch.evidence, proposal.source_message):
             raise ValueError("Нет подтверждённого основания зависимости")
+        if patch.section == "вопросы" and not question_evidence(patch, proposal.source_message):
+            raise ValueError("Нет подтверждённого основания изменения вопроса")
         inspect_patch(proposal.project, patch, snapshot)
         if redundant_advance_dependency(patch):
             raise ValueError("Условие аванса уже зафиксировано; переформулировка не требуется")
@@ -440,7 +471,7 @@ def apply(proposal: Proposal):
             if observed != patch.value:
                 raise RuntimeError("Google Sheets не подтвердил запись")
             changed.append(f"{patch.section} {patch.record_id}: {patch.column}")
-            log_items.append(f"{patch.section} #{patch.record_id}, {patch.column}: «{patch.expected}» → «{patch.value}»")
+            log_items.append(f"{patch.section} #{patch.record_id}, {patch.column}: «{patch.expected}» → «{patch.value}»" + (f"; основание: {patch.evidence}" if patch.section == "вопросы" else ""))
             sheets._cache.clear()
         except Exception as exc:
             raise RuntimeError(
