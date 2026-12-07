@@ -38,6 +38,13 @@ def preview_stage(row, calendar, events, pauses, today):
         if calculation["finish"] < today and not actual:
             result["status"]="remaining_work_required"
         result["operational_forecast"]=None
+        # A contractual date is a separate, derived estimate, not an actual
+        # completion commitment. Publish only when the sources are sufficient.
+        result["contractual_projection"] = (
+            calculation["finish"] if result["status"] in ("calculated_quota","provisional") else None
+        )
+        result["projection_provisional"] = calculation["provisional"]
+        result["impact_unresolved"] = calculation["unresolved"]
     except (ValueError, KeyError, TypeError) as exc:
         result.update(status="calculation_unavailable",reason=str(exc))
     return result
