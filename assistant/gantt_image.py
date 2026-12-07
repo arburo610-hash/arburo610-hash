@@ -11,7 +11,8 @@ def date(value):
     except ValueError:
         return None
 
-def collect(records, today):
+def collect(records, today, pauses=None):
+    pauses = pauses or []
     rows = []
     for record in records:
         name = str(record.get("Этап", "")).strip()
@@ -35,6 +36,23 @@ def collect(records, today):
                 start = end = None
                 note = "некорректный период"
             rows.append((label, kind, start, end, note))
+        intervals = []
+        for pause in pauses:
+            if str(pause.get("Этап №", "")) != str(record.get("№", "")):
+                continue
+            state = pause.get("Статус")
+            if state not in ("Активна", "Завершена"):
+                continue
+            start = date(pause.get("Начало паузы"))
+            resume = date(pause.get("Дата возобновления"))
+            end = today if state == "Активна" else (resume - dt.timedelta(days=1) if resume else None)
+            if start and end and start <= end:
+                intervals.append((label, "Ожидание", start, end,
+                    "открыто" if state == "Активна" else "зафиксировано"))
+        rows.extend(intervals or [(label, "Ожидание", None, None, "нет записей")])
+        if record.get("Акт") == "Подписан" and date(record.get("Факт подтверждения")):
+            stamp = date(record.get("Факт подтверждения"))
+            rows.append((label, "Акт", stamp, stamp, "этап подтверждён"))
     return rows
 
 def bounds(rows, today):
@@ -47,7 +65,7 @@ def bounds(rows, today):
 def render(projects, today):
     """projects: list of (name, stage records). No I/O except in-memory PNG."""
     from PIL import Image, ImageDraw, ImageFont
-    colors = {"План": "#477DB3", "Прогноз": "#8771B3", "Факт": "#36875C"}
+    colors = {"План": "#477DB3", "Прогноз": "#8771B3", "Факт": "#36875C", "Ожидание": "#D2A13B", "Акт": "#9275BD"}
     fonts = "/usr/share/fonts/truetype/dejavu/DejaVuSans"
     def font(n, bold=False):
         for path in (fonts + ("-Bold.ttf" if bold else ".ttf"), "DejaVuSans.ttf"):
@@ -57,12 +75,12 @@ def render(projects, today):
                 pass
         raise RuntimeError("Нет шрифта с поддержкой кириллицы")
     body, small, heading = font(27), font(23), font(32, True)
-    sets = [(name, collect(records, today)) for name, records in projects]
+    sets = [(p[0], collect(p[1], today, p[2] if len(p)>2 else None)) for p in projects]
     all_rows = [r for _, rows in sets for r in rows]
     first, last = bounds(all_rows, today)
     span = (last-first).days
     width, left, right = 1200, 245, 1140
-    height = 180 + sum(85 + max(1,len(rows))*62 + math.ceil(len(rows)/3)*50 for _,rows in sets)
+    height = 180 + sum(85 + max(1,len(rows))*62 + sum(1 for r in rows if r[1]=="План")*50 for _,rows in sets)
     if height > 9000:
         raise ValueError("Слишком много этапов; выбери отдельный проект")
     im = Image.new("RGB",(width,height),"#FFFFFF")
@@ -94,7 +112,7 @@ def render(projects, today):
             draw.text((40,y),"Нет данных по этапам",font=body,fill="#53616C")
             y+=70
         for index,(label,kind,start,end,note) in enumerate(rows):
-            if index%3==0:
+            if kind=="План":
                 draw.text((40,y),fit(label,1120,body),font=body,fill="#183044")
                 y+=50
             draw.text((40,y+6),kind,font=body,fill="#53616C")
@@ -106,8 +124,8 @@ def render(projects, today):
                 draw.ellipse((x(d)-5,y+10,x(d)+5,y+20),fill=colors[kind])
                 dates=("Старт " if start else "Финиш ")+d.strftime("%d.%m.%y")+"; период не задан"
             else:
-                dates="Нет дат"
-            draw.text((left,y+34),fit(dates+(" · "+note if note else ""),right-left,small),font=small,fill="#53616C")
+                dates="Нет записей" if kind=="Ожидание" else "Нет дат"
+            draw.text((left,y+34),fit(dates+(" · "+note if note and not (kind=="Ожидание" and not start) else ""),right-left,small),font=small,fill="#53616C")
             y+=62
         y+=20
     draw.line((x(today),153,x(today),height-40),fill="#B54747",width=3)
