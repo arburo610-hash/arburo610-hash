@@ -11,7 +11,7 @@ def date(value):
     except ValueError:
         return None
 
-def collect(records, today, pauses=None):
+def collect(records, today, pauses=None, waiting=None, incomplete=False):
     pauses = pauses or []
     rows = []
     for record in records:
@@ -49,7 +49,17 @@ def collect(records, today, pauses=None):
             if start and end and start <= end:
                 intervals.append((label, "Ожидание", start, end,
                     "открыто" if state == "Активна" else "зафиксировано"))
-        rows.extend(intervals or [(label, "Ожидание", None, None, "нет записей")])
+        for event in waiting or ():
+            if str(event.stage) != str(record.get("№", "")):
+                continue
+            end = event.resumed or today
+            note = {"waiting":"ждём ответ", "response_received":"ответ получен", "resumed":"работа возобновлена"}[event.status]
+            impact = ("блокировка подтверждена" if event.blocks_stage is True and event.contract_excludes is True
+                      else "без автоматического сдвига")
+            intervals.append((label, "Ожидание", event.sent, end,
+                              event.material + " · " + note + " · " + impact))
+        rows.extend(intervals or [(label, "Ожидание", None, None,
+                                   "данные неполны" if incomplete else "нет записей")])
         if record.get("Акт") == "Подписан" and date(record.get("Факт подтверждения")):
             stamp = date(record.get("Факт подтверждения"))
             rows.append((label, "Акт", stamp, stamp, "этап подтверждён"))
@@ -75,7 +85,7 @@ def render(projects, today):
                 pass
         raise RuntimeError("Нет шрифта с поддержкой кириллицы")
     body, small, heading = font(27), font(23), font(32, True)
-    sets = [(p[0], collect(p[1], today, p[2] if len(p)>2 else None)) for p in projects]
+    sets = [(p[0], collect(p[1], today, p[2] if len(p)>2 else None, p[3] if len(p)>3 else None, p[4] if len(p)>4 else False)) for p in projects]
     all_rows = [r for _, rows in sets for r in rows]
     first, last = bounds(all_rows, today)
     span = (last-first).days
@@ -124,7 +134,7 @@ def render(projects, today):
                 draw.ellipse((x(d)-5,y+10,x(d)+5,y+20),fill=colors[kind])
                 dates=("Старт " if start else "Финиш ")+d.strftime("%d.%m.%y")+"; период не задан"
             else:
-                dates="Нет записей" if kind=="Ожидание" else "Нет дат"
+                dates=("Данные неполны" if note=="данные неполны" else "Нет записей") if kind=="Ожидание" else "Нет дат"
             draw.text((left,y+34),fit(dates+(" · "+note if note and not (kind=="Ожидание" and not start) else ""),right-left,small),font=small,fill="#53616C")
             y+=62
         y+=20
