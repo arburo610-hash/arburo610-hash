@@ -47,3 +47,24 @@ class ReportTest(TestCase):
     def test_retry_without_original_date_is_rejected(self):
         with self.assertRaises(ValueError):
             build(self.action,self.source,{},self.today,"project")
+
+    def test_truncated_negation(self):
+        evidence = "отправила заказчику визуализации. Жду обратной связи."
+        source = "Сегодня не " + evidence
+        action = self.action.model_copy(update={"evidence":evidence})
+        with self.assertRaises(ValueError):
+            build(action,source,{},self.today,"project",report_date=self.today)
+
+    def test_payment_is_not_feedback(self):
+        _,event = build(self.action,self.source,{},self.today,"project",report_date=self.today)
+        source = "Сегодня получила оплату заказчика за визуализации."
+        action = WaitingAction(action="response",stage=2,material="визуализации",
+            event_date="today",evidence=source,event_id=event.event_id,expected_version="v")
+        with self.assertRaises(ValueError):
+            build(action,source,{event.event_id:("v",event)},self.today,"project",report_date=self.today)
+
+    def test_question_is_not_fact(self):
+        source = self.source.rstrip(".") + "?"
+        action = self.action.model_copy(update={"evidence":source[:-1]})
+        with self.assertRaises(ValueError):
+            build(action,source,{},self.today,"project",report_date=self.today)
