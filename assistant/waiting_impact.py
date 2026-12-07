@@ -23,3 +23,14 @@ def prepare_impact(current, event_id, expected_version, *, blocks_stage,
         raise ValueError("No impact change")
     revise(tuple(v[1] for v in current.values()),event,updated,today)
     return expected_version, updated
+
+
+def apply_impact(current, event_id, expected_version, *, project_name, project_id,
+                 pult_id, blocks_stage, contract_excludes, contract_basis, evidence, today):
+    """Only call after explicit confirmation; storage rechecks the live version."""
+    from waiting_storage import apply_confirmed
+    version, event = prepare_impact(current, event_id, expected_version,
+        blocks_stage=blocks_stage, contract_excludes=contract_excludes,
+        contract_basis=contract_basis, evidence=evidence, today=today)
+    return apply_confirmed(project_name, project_id, pult_id, event, version,
+                           evidence.strip(), today)
