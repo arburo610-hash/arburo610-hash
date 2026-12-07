@@ -693,6 +693,82 @@ async def forecast_preview_callback(update, context):
         await q.message.reply_text("Не удалось получить расчёт сроков. Данные не изменены.")
 
 
+def impact_catalog(key):
+    import waiting_storage
+    item = project_menu.resolve(menu_catalog(), key)
+    if item["name"] not in ("ЖК ОСТРОВ", "ЖК МОД") or not item["writable"]:
+        raise PermissionError("Проект недоступен для изменения ожиданий")
+    pult = sheets._pult_read_id()
+    today = datetime.datetime.now(TZ).date()
+    ws = waiting_storage._target(item["name"],item["target"],pult)
+    current = waiting_storage.read(ws,today)
+    return item, pult, current
+
+
+async def impact_menu_callback(update, context):
+    if not allowed(update):
+        return
+    q = update.callback_query
+    await q.answer()
+    if menu_blocked(context):
+        await q.message.reply_text("Сначала заверши текущий режим или используй /cancel.")
+        return
+    key = q.data.split(":")[1]
+    try:
+        item, pult, current = await foreground_sheets(impact_catalog,key)
+    except Exception:
+        log.exception("Impact registry unavailable")
+        await q.message.reply_text("Реестр ожиданий недоступен для изменения. Ничего не записано.")
+        return
+    if not current:
+        await q.message.reply_text("В реестре нет зарегистрированных ожиданий.")
+        return
+    import secrets
+    token = secrets.token_hex(8)
+    entries = list(reversed(list(current.items())))[:30]
+    context.chat_data["impact_selection"] = {"token":token,"key":key,
+        "project":item["name"],"target":item["target"],"pult":pult,
+        "entries":[(eid,version) for eid,(version,event) in entries]}
+    rows = []
+    for i,(eid,(version,event)) in enumerate(entries):
+        label = f"{event.sent:%d.%m.%y} · Этап {event.stage} · {event.material}"
+        rows.append([InlineKeyboardButton(label[:70],callback_data=f"impactpick:{token}:{i}")])
+    await q.message.reply_text("Выбери ожидание для уточнения влияния на срок. Показаны до 30 последних зарегистрированных событий.",reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def impact_pick_callback(update, context):
+    if not allowed(update):
+        return
+    q = update.callback_query
+    await q.answer()
+    if menu_blocked(context):
+        await q.message.reply_text("Сначала заверши текущий режим.")
+        return
+    _,token,index = q.data.split(":")
+    selection = context.chat_data.get("impact_selection")
+    if not selection or selection["token"] != token or int(index) >= len(selection["entries"]):
+        await q.message.reply_text("Меню устарело. Открой ожидания заново из графика.")
+        return
+    eid,version = selection["entries"][int(index)]
+    try:
+        item,pult,current = await foreground_sheets(impact_catalog,selection["key"])
+        if (item["name"],item["target"],pult) != (selection["project"],selection["target"],selection["pult"]):
+            raise ValueError("Контур изменился")
+        observed,event = current[eid]
+        if observed != version:
+            raise ValueError("Версия изменилась")
+    except Exception:
+        await q.message.reply_text("Запись изменилась или недоступна. Открой меню заново.")
+        return
+    def flag(value):
+        return "Да" if value is True else "Нет" if value is False else "Не определено"
+    await q.message.reply_text(
+        f"{item['name']} — этап {event.stage}\n{event.material}\nПередано: {event.sent:%d.%m.%Y}\n"
+        f"Блокирует этап: {flag(event.blocks_stage)}\nИсключается из срока: {flag(event.contract_excludes)}\n"
+        f"Основание: {event.contract_basis or 'не подтверждено'}\n"
+        "Изменение влияния требует отдельного подтверждения. Пока только просмотр.")
+
+
 async def gantt_menu(update, context):
     if not allowed(update):
         return
@@ -720,6 +796,7 @@ async def gantt_callback(update, context):
         url="https://docs.google.com/spreadsheets/d/" + pult + "/edit#gid=1081462424")]]
     if target:
         buttons.append([InlineKeyboardButton("Посмотреть расчёт сроков", callback_data="forecast:" + q.data.split(":")[1])])
+        buttons.append([InlineKeyboardButton("Ожидания заказчика", callback_data="impactmenu:" + q.data.split(":")[1])])
         buttons.append([InlineKeyboardButton("Таблица проекта",
             url="https://docs.google.com/spreadsheets/d/" + target + "/edit")])
     caption = "График по текущим данным этапов. Факт — календарный интервал. Ожидания и формальные паузы показаны по зарегистрированным записям; полосы не суммируются. Отсутствие данных не означает отсутствие ожиданий."
@@ -2173,6 +2250,8 @@ def main():
     app.add_handler(CommandHandler("gantt", gantt_menu))
     app.add_handler(CallbackQueryHandler(gantt_callback, pattern=r"^gantt:(?:all|[a-f0-9]{24})$"))
     app.add_handler(CallbackQueryHandler(forecast_preview_callback, pattern=r"^forecast:[a-f0-9]{24}$"))
+    app.add_handler(CallbackQueryHandler(impact_menu_callback, pattern=r"^impactmenu:[a-f0-9]{24}$"))
+    app.add_handler(CallbackQueryHandler(impact_pick_callback, pattern=r"^impactpick:[a-f0-9]{16}:\\d{1,2}$"))
     app.add_handler(CommandHandler("help", help_menu))
     app.add_handler(CallbackQueryHandler(project_menu_callback, pattern=r"^menu:(?:all|close|(?:brief|report):[a-f0-9]{24})$"))
     app.add_handler(MessageHandler(filters.Regex(r"^/сводка"), brief))
