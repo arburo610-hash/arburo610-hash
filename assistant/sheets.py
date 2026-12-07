@@ -152,7 +152,21 @@ def list_projects():
         # History and explanatory rows below the registry are not projects.
         rows = _rows_as_dicts(ws.get_all_values())
         return [r for r in rows if r.get("Проект") and _spreadsheet_id(r.get("Таблица управления"))]
-    return _cached(("pult", source_id), load)
+    rows = _cached(("pult", source_id), load)
+    contour = _active_contour()
+    if contour is not None and contour.name == "pilot":
+        result = []
+        for row in rows:
+            name = row.get("Проект")
+            if name not in contour.projects:
+                continue
+            linked = _spreadsheet_id(row.get("Таблица управления"))
+            contour_config.require_project(contour, name, linked, contour.projects[name])
+            if sum(_spreadsheet_id(p.get("Таблица управления")) == linked for p in rows) != 1:
+                raise ValueError("Одна таблица указана у нескольких проектов; проверь Пульт")
+            result.append(row)
+        return result
+    return rows
 
 
 def _spreadsheet_id(url):
@@ -195,7 +209,9 @@ def _test_override_id(project):
     name = project.get("Проект", "")
     target = contour.projects.get(name)
     if target is None:
-        return None  # other projects remain readable, not writable
+        if contour.name == "pilot":
+            raise PermissionError("Проект вне тестового контура")
+        return None  # other projects remain readable, not writable outside pilot
     linked_id = _spreadsheet_id(project.get("Таблица управления", ""))
     return contour_config.require_project(contour, name, linked_id, target)
 
