@@ -1,0 +1,69 @@
+"""Conservative report adapter. No automatic contractual extensions."""
+from dataclasses import replace
+from datetime import date
+import hashlib
+import re
+from typing import Literal
+from pydantic import BaseModel
+from waiting_registry import WaitingEvent, register, revise
+import waiting_storage as storage
+
+class WaitingAction(BaseModel):
+    action: Literal["open","response","resume"]
+    stage: Literal[1,2,3]
+    material: str
+    event_date: str
+    evidence: str
+    event_id: str = ""
+    expected_version: str = ""
+
+def _date(value, today, evidence):
+    if value == "today" and re.search(r"\bсегодня\b",evidence,re.I):
+        return today
+    parsed = date.fromisoformat(value)
+    if parsed.strftime("%d.%m.%Y") not in evidence and value not in evidence:
+        raise ValueError("Дата ожидания не подтверждена цитатой")
+    return parsed
+
+def build(action, source, current, today, project_id):
+    evidence = action.evidence.strip()
+    if not evidence or evidence not in source or "?" in evidence:
+        raise ValueError("Нет точной цитаты ожидания")
+    if re.search(r"\b(?:не|если|буду|планирую|завтра|возможно|наверное)\b",evidence,re.I):
+        raise ValueError("Ожидание не подтверждено")
+    patterns = {
+        "open": r"\b(?:жду|ожидаю|ожидаем)\b",
+        "response": r"\b(?:получила|получил|получены|прислал|прислала)\b",
+        "resume": r"\b(?:возобновила|возобновил|продолжила|продолжил)\b",
+    }
+    if not re.search(patterns[action.action],evidence,re.I):
+        raise ValueError("Не подтверждён тип события")
+    if not action.material.strip() or action.material.casefold() not in evidence.casefold():
+        raise ValueError("Материалы не названы в цитате")
+    when = _date(action.event_date,today,evidence)
+    records = tuple(v[1] for v in current.values())
+    if action.action == "open":
+        if not re.search(r"\b(?:отправила|отправил|передала|передал|переданы|отправлены)\b",evidence,re.I):
+            raise ValueError("Не подтверждена передача материалов")
+        if not re.search(r"\b(?:заказчик\w*|клиент\w*)\b",evidence,re.I):
+            raise ValueError("Не подтверждено ожидание заказчика")
+        key = "W-" + hashlib.sha256(f"{project_id}|{action.stage}|{action.material.strip().casefold()}|{when}".encode()).hexdigest()[:24]
+        event = WaitingEvent(key,action.stage,action.material.strip(),when,evidence)
+        register(records,event,today)
+        return "-",event
+    old = current.get(action.event_id)
+    if not old or old[0] != action.expected_version:
+        raise ValueError("Ожидание не найдено или изменилось")
+    event = old[1]
+    if event.stage != action.stage or event.material.casefold() != action.material.casefold():
+        raise ValueError("Не совпадают этап или материалы")
+    field = "response" if action.action == "response" else "resumed"
+    if getattr(event,field) is not None:
+        raise ValueError("Дата уже зарегистрирована")
+    updated = replace(event,**{field:when})
+    revise(records,event,updated,today)
+    return old[0],updated
+
+def preview(action):
+    labels = {"open":"Открыть ожидание","response":"Зафиксировать ответ","resume":"Зафиксировать возобновление"}
+    return f"{labels[action.action]}: этап {action.stage}, {action.material}, {action.event_date}. Основание: «{action.evidence}». Влияние на прогноз автоматически не меняется."
