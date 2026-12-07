@@ -760,13 +760,104 @@ async def impact_pick_callback(update, context):
     except Exception:
         await q.message.reply_text("Запись изменилась или недоступна. Открой меню заново.")
         return
+    context.chat_data["impact_input"] = {**selection,"event_id":eid,"version":version}
     def flag(value):
         return "Да" if value is True else "Нет" if value is False else "Не определено"
     await q.message.reply_text(
         f"{item['name']} — этап {event.stage}\n{event.material}\nПередано: {event.sent:%d.%m.%Y}\n"
         f"Блокирует этап: {flag(event.blocks_stage)}\nИсключается из срока: {flag(event.contract_excludes)}\n"
         f"Основание: {event.contract_basis or 'не подтверждено'}\n"
-        "Изменение влияния требует отдельного подтверждения. Пока только просмотр.")
+        "Для изменения отправь отдельное текстовое сообщение: да/нет | да/нет | основание. "
+        "Первый ответ — блокировка этапа, второй — исключение из договорного срока. "
+        "Например: нет | нет | Продолжаю другие работы. Для исключения срока укажи проверенный пункт договора. /cancel — выход.")
+
+
+async def impact_input_text(update, context):
+    draft = context.chat_data.get("impact_input")
+    if not draft or not allowed(update):
+        return False
+    if menu_blocked(context):
+        context.chat_data.pop("impact_input",None)
+        await update.message.reply_text("Другой режим активен. Открой ожидание заново.")
+        return True
+    parts = [p.strip() for p in update.message.text.split("|",2)]
+    if len(parts)!=3 or any(p.casefold() not in ("да","нет") for p in parts[:2]) or not parts[2] or len(parts[2])>1000:
+        await update.message.reply_text("Формат: да/нет | да/нет | основание (до 1000 символов). /cancel — выход.")
+        return True
+    payload = {k:draft[k] for k in ("key","project","target","pult","event_id","version")}
+    payload.update(blocks_stage=parts[0].casefold()=="да",contract_excludes=parts[1].casefold()=="да",evidence=parts[2],
+                   contract_basis=parts[2] if parts[1].casefold()=="да" else "")
+    try:
+        label = await foreground_sheets(prepare_impact_payload,payload,False)
+        chat = update.effective_chat.id
+        mid = update.message.message_id
+        request = f"{chat}:{mid}"
+        saved = await asyncio.to_thread(update_state.start,chat,mid,payload["project"],"impact: "+update.message.text)
+        if saved["state"]!="received":
+            raise ValueError("Запрос уже обработан")
+        await asyncio.to_thread(update_state.save,request,"ready",json.dumps({"kind":"waiting_impact","payload":payload},ensure_ascii=False))
+        context.chat_data.pop("impact_input",None)
+        await update.message.reply_text(label+"\nНичего не записано. Подтверди изменение:",reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("Подтвердить",callback_data=f"impactapply:{mid}"),
+            InlineKeyboardButton("Отменить",callback_data=f"impactcancel:{mid}")]]))
+    except Exception:
+        log.exception("Impact draft failed")
+        await update.message.reply_text("Не удалось подготовить изменение. Проверь актуальность ожидания. Ничего не записано.")
+    return True
+
+
+def prepare_impact_payload(payload, apply):
+    import waiting_impact
+    item,pult,current = impact_catalog(payload["key"])
+    if (item["name"],item["target"],pult)!=(payload["project"],payload["target"],payload["pult"]):
+        raise PermissionError("Контур изменился")
+    args = {k:payload[k] for k in ("blocks_stage","contract_excludes","contract_basis","evidence")}
+    args["today"] = datetime.datetime.now(TZ).date()
+    version,event = waiting_impact.prepare_impact(current,payload["event_id"],payload["version"],**args)
+    if apply:
+        return waiting_impact.apply_impact(current,event.event_id,version,project_name=item["name"],project_id=item["target"],pult_id=pult,**args)
+    return (f"{item['name']} — этап {event.stage}: {event.material}\n"
+            f"Блокировка: {'да' if event.blocks_stage else 'нет'}; исключение срока: {'да' if event.contract_excludes else 'нет'}\n"
+            f"Основание: {payload['evidence']}\nРасчёт срока будет отдельным действием.")
+
+
+async def impact_decision_callback(update, context):
+    if not allowed(update):
+        return
+    q=update.callback_query
+    await q.answer()
+    action,mid=q.data.split(":")
+    key=f"{update.effective_chat.id}:{int(mid)}"
+    saved=await asyncio.to_thread(update_state.get,key)
+    if not saved or saved["state"]!="ready":
+        await q.edit_message_text("Запрос уже обработан или требует проверки.")
+        return
+    try:
+        envelope=json.loads(saved["proposal_json"])
+        if envelope.get("kind")!="waiting_impact":
+            raise ValueError("Неверный тип запроса")
+        payload=envelope["payload"]
+    except Exception:
+        await q.message.reply_text("Неверный черновик. Ничего не записано.")
+        return
+    if action=="impactcancel":
+        cancelled=await asyncio.to_thread(update_state.claim_cancel,key)
+        await q.edit_message_text("Отменено. Ничего не записано." if cancelled else "Запрос уже принят к обработке.")
+        return
+    if menu_blocked(context) or os.environ.get("PROJECT_UPDATES_ENABLED","false").lower()!="true":
+        await q.message.reply_text("Запись недоступна в текущем режиме.")
+        return
+    if not await asyncio.to_thread(update_state.claim_apply,key):
+        await q.message.reply_text("Повторная запись заблокирована.")
+        return
+    try:
+        await foreground_sheets(prepare_impact_payload,payload,True)
+        await asyncio.to_thread(update_state.save,key,"applied",detail="Влияние ожидания сохранено")
+    except Exception as exc:
+        await asyncio.to_thread(update_state.save,key,"needs_review",detail=str(exc))
+        await q.edit_message_text("Результат требует сверки. Не повторяй запись автоматически.")
+        return
+    await q.edit_message_text("Влияние ожидания сохранено. Для расчёта открой график заново.")
 
 
 async def gantt_menu(update, context):
@@ -828,6 +919,7 @@ async def cancel_menu(update, context):
         return
     context.chat_data.pop("report_project", None)
     context.chat_data.pop("recent_photos", None)
+    context.chat_data.pop("impact_input", None)
     await update.message.reply_text("Режим завершён. Таблицы не изменены. "
         "Если предложение уже подготовлено, отмени его кнопкой под ним.")
 
@@ -895,6 +987,8 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await impact_input_text(update, context):
+        return
     if await handle_spoken_report_command(update, context, update.message.text):
         return
     if allowed(update) and context.chat_data.get("report_project") and not context.chat_data.get("visit"):
@@ -2252,6 +2346,7 @@ def main():
     app.add_handler(CallbackQueryHandler(forecast_preview_callback, pattern=r"^forecast:[a-f0-9]{24}$"))
     app.add_handler(CallbackQueryHandler(impact_menu_callback, pattern=r"^impactmenu:[a-f0-9]{24}$"))
     app.add_handler(CallbackQueryHandler(impact_pick_callback, pattern=r"^impactpick:[a-f0-9]{16}:\\d{1,2}$"))
+    app.add_handler(CallbackQueryHandler(impact_decision_callback, pattern=r"^impact(?:apply|cancel):\d+$"))
     app.add_handler(CommandHandler("help", help_menu))
     app.add_handler(CallbackQueryHandler(project_menu_callback, pattern=r"^menu:(?:all|close|(?:brief|report):[a-f0-9]{24})$"))
     app.add_handler(MessageHandler(filters.Regex(r"^/сводка"), brief))
