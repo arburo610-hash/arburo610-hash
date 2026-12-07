@@ -48,3 +48,37 @@ def preview_stage(row, calendar, events, pauses, today):
     except (ValueError, KeyError, TypeError) as exc:
         result.update(status="calculation_unavailable",reason=str(exc))
     return result
+
+
+def annotate_records(records, calendar, events, pause_grid, today):
+    """Return display copies only; never replace plan, fact or stored forecast."""
+    from project_calendar import formal_pauses
+    notes = {
+        "conditions_pending":"условия начала не подтверждены",
+        "start_rule_unverified":"правило отсчёта не проверено",
+        "sources_incomplete":"источники неполны",
+        "review_required":"влияние ожидания требует проверки",
+        "remaining_work_required":"нужна оценка остатка работ",
+        "calculation_unavailable":"расчёт недоступен",
+        "completed_without_date":"факт требует проверки",
+    }
+    output = []
+    for row in records:
+        copy = dict(row)
+        try:
+            pauses = formal_pauses(pause_grid,int(row["№"]),today) if pause_grid is not None else None
+            result = preview_stage(row,calendar,events,pauses,today)
+            status = result["status"]
+            finish = result.get("contractual_projection")
+            if status != "completed":
+                copy["_contractual_projection"] = {
+                    "start":result.get("calculated_start") if finish else None,
+                    "finish":finish,
+                    "note":("предварительно; открытая пауза" if status=="provisional" else
+                            "договорный расчёт; исключено раб. дней: "+str(result["excluded_workdays"]) if finish else
+                            notes.get(status,"требуется проверка"))
+                }
+        except (ValueError, KeyError, TypeError):
+            copy["_contractual_projection"] = {"start":None,"finish":None,"note":"данные требуют проверки"}
+        output.append(copy)
+    return output
