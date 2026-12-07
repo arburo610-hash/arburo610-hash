@@ -36,6 +36,9 @@ def collect(records, today, pauses=None, waiting=None, incomplete=False):
                 start = end = None
                 note = "некорректный период"
             rows.append((label, kind, start, end, note))
+        projection = record.get("_contractual_projection")
+        if projection is not None:
+            rows.append((label, "Расчёт", projection.get("start"), projection.get("finish"), projection["note"]))
         intervals = []
         for pause in pauses:
             if str(pause.get("Этап №", "")) != str(record.get("№", "")):
@@ -75,7 +78,7 @@ def bounds(rows, today):
 def render(projects, today):
     """projects: list of (name, stage records). No I/O except in-memory PNG."""
     from PIL import Image, ImageDraw, ImageFont
-    colors = {"План": "#477DB3", "Прогноз": "#8771B3", "Факт": "#36875C", "Ожидание": "#D2A13B", "Акт": "#9275BD"}
+    colors = {"План": "#477DB3", "Прогноз": "#8771B3", "Факт": "#36875C", "Ожидание": "#D2A13B", "Акт": "#9275BD", "Расчёт": "#258A9C"}
     fonts = "/usr/share/fonts/truetype/dejavu/DejaVuSans"
     def font(n, bold=False):
         for path in (fonts + ("-Bold.ttf" if bold else ".ttf"), "DejaVuSans.ttf"):
