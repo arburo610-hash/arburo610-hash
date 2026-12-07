@@ -14,6 +14,8 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 import sheets
+import waiting_report
+import waiting_storage
 
 class Patch(BaseModel):
     section: Literal["этапы", "задачи", "вопросы"]
@@ -52,6 +54,7 @@ class Proposal(BaseModel):
     unresolved: list[str] = Field(default_factory=list)
     new_tasks: list[NewTask] = Field(default_factory=list, max_length=6)
     new_decisions: list[NewDecision] = Field(default_factory=list, max_length=6)
+    waiting_actions: list[waiting_report.WaitingAction] = Field(default_factory=list, max_length=3)
     project_id: str = ""
     pult_id: str = ""
     source_message: str = ""
@@ -127,6 +130,16 @@ def context_for(project_name):
     for section in ("этапы", "задачи", "журнал", "решения", "вопросы"):
         records = sheets._rows_as_dicts(grids[section])
         result[section] = records[-12:] if section == "журнал" else records
+    try:
+        ws = waiting_storage._target(result['проект'], sheet_id, contour.pult_id)
+        current = waiting_storage.read(ws, datetime.datetime.now(ZoneInfo('Europe/Moscow')).date())
+        result['ожидания'] = [{'event_id': k, 'expected_version': v[0], **__import__('dataclasses').asdict(v[1])} for k,v in current.items()]
+        for item in result['ожидания']:
+            for key in ('sent','response','resumed'):
+                if item[key] is not None:
+                    item[key] = item[key].isoformat()
+    except Exception:
+        result['ожидания'] = None
     return result
 
 
@@ -563,16 +576,36 @@ def prepare(proposal: Proposal, source_message: str = ""):
         decisions.append(decision)
         records.append({"Тема": decision.topic, "Решение / изменение": decision.content})
     proposal.new_decisions = decisions
+    if proposal.waiting_actions:
+        # Waiting registration is opt-in and separate from ordinary patches.
+        try:
+            _waiting_build(proposal, source_message)
+        except Exception as exc:
+            rejected.append('Ожидания не подготовлены: ' + str(exc))
+            proposal.waiting_actions = []
     proposal.unresolved.extend(rejected)
     proposal.unchanged = unchanged
-    if not accepted and not unique_tasks and not decisions and not proposal.unresolved:
+    if not accepted and not unique_tasks and not decisions and not proposal.waiting_actions and not proposal.unresolved:
         proposal.summary = "Новых изменений не обнаружено. Актуальные сведения сохраняются."
     return proposal
 
 
+def _waiting_build(proposal, source):
+    today = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date()
+    ws = waiting_storage._target(proposal.project, proposal.project_id, proposal.pult_id)
+    current = waiting_storage.read(ws, today)
+    if len(proposal.waiting_actions) != 1:
+        raise ValueError('Подтверждай по одному событию ожидания за отчёт')
+    action = proposal.waiting_actions[0]
+    version, event = waiting_report.build(action, source, current, today, proposal.project_id)
+    if action.event_date == 'today':
+        raise ValueError('Относительная дата требует фиксации даты исходного сообщения; укажи точную дату')
+    return version, event, today
+
+
 def validate(proposal: Proposal):
     _check_proposal_target(proposal)
-    if not proposal.patches and not proposal.new_tasks and not proposal.new_decisions:
+    if not proposal.patches and not proposal.new_tasks and not proposal.new_decisions and not proposal.waiting_actions:
         raise ValueError("Нет конкретных изменений для записи")
     snapshot = _snapshot(proposal.project)
     completion_quotes = [patch.evidence for patch in proposal.patches
@@ -601,6 +634,8 @@ def validate(proposal: Proposal):
     for decision in proposal.new_decisions:
         inspect_new_decision(decision, proposal.source_message, records)
         records.append({"Тема": decision.topic, "Решение / изменение": decision.content})
+    if proposal.waiting_actions:
+        _waiting_build(proposal, proposal.source_message)
     return True
 
 
@@ -688,6 +723,13 @@ def apply(proposal: Proposal):
         except Exception as exc:
             raise RuntimeError("Запись решения требует сверки. Не повторяй автоматически. "
                                + str(exc) + "; предыдущие изменения: " + ", ".join(changed)) from exc
+    if proposal.waiting_actions:
+        try:
+            version, event, today = _waiting_build(proposal, proposal.source_message)
+            waiting_storage.apply_confirmed(proposal.project, proposal.project_id, proposal.pult_id, event, version, proposal.waiting_actions[0].evidence, today)
+            changed.append('Ожидание ' + event.event_id)
+        except Exception as exc:
+            raise RuntimeError('Ожидание требует сверки; не повторять автоматически. Предыдущие изменения: ' + ', '.join(changed)) from exc
     if log_items:
         try:
             _check_proposal_target(proposal)
