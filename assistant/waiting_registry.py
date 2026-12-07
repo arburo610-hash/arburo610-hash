@@ -44,7 +44,7 @@ def register(records, event, today):
         if old.event_id == event.event_id or (
             old.stage == event.stage and
             old.material.strip().casefold() == event.material.strip().casefold()
-            and (old.sent == event.sent or old.status == "waiting")
+            and (old.sent == event.sent or old.resumed is None)
         ):
             raise ValueError("Duplicate waiting event")
     return (*records, event)
