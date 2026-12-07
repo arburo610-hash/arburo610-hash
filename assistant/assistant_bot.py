@@ -575,7 +575,15 @@ def gather_gantt(key):
     for item in selected:
         try:
             records = sheets.read_project_section(item["name"], "этапы", only_open=False)["записи"]
-            projects.append((item["name"], records))
+            pauses = []
+            if item["name"] == "ЖК ОСТРОВ":
+                try:
+                    ws = sheets._gc().open_by_key(item["target"]).worksheet("Паузы | ТЕСТ")
+                    pauses = sheets._rows_as_dicts(ws.get_all_values())
+                except Exception:
+                    log.exception("Gantt waiting registry read failed")
+                    errors.append(item["name"] + " (реестр ожиданий)")
+            projects.append((item["name"], records, pauses))
         except Exception:
             log.exception("Gantt project read failed")
             errors.append(item["name"])
@@ -613,7 +621,7 @@ async def gantt_callback(update, context):
     if target:
         buttons.append([InlineKeyboardButton("Таблица проекта",
             url="https://docs.google.com/spreadsheets/d/" + target + "/edit")])
-    caption = "График по текущим данным этапов. Факт включает ожидание; интервалы ожидания пока не выделены."
+    caption = "График по текущим данным этапов. Факт — календарный интервал. Ожидания показаны только по зарегистрированным записям."
     if errors:
         caption += " Не удалось прочитать: " + ", ".join(errors)
     await q.message.reply_photo(photo=picture, caption=caption[:1000],
