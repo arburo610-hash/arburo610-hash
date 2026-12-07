@@ -58,3 +58,8 @@ class WaitingRegistryTest(unittest.TestCase):
         a = replace(self.event, resumed=d(18), blocks_stage=True,
                     contract_excludes=True, contract_basis="Confirmed basis")
         self.assertFalse(stage_exclusions((a,),2,self.calendar,self.today))
+
+    def test_duplicate_after_response_before_resume(self):
+        answered = replace(self.event, response=d(19))
+        with self.assertRaises(ValueError):
+            register((answered,), replace(self.event,event_id="W-2",sent=d(20)),self.today)
