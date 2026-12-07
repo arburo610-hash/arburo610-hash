@@ -119,6 +119,10 @@ def _session():
 
 def add_to_calendar(r):
     """Создаёт событие в Google Календаре. Возвращает ссылку на событие или текст ошибки."""
+    import sheets
+    contour = sheets._active_contour()
+    if contour is not None and contour.name == "pilot":
+        return "календарь отключён в тестовом контуре"
     if not CALENDAR_ID:
         return "календарь не подключён"
     title = f"{r['project']}: {r['text']}" if r["project"] else r["text"]
