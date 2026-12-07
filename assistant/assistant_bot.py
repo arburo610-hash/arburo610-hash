@@ -1017,14 +1017,34 @@ async def report_mode(update, context):
         context.chat_data.pop("report_project", None)
         await update.message.reply_text("Режим отчёта отменён.")
         return
+    if context.chat_data.get("report_project"):
+        await update.message.reply_text("Сначала заверши текущий отчёт или используй /cancel.")
+        return
     if not project:
         await show_project_menu(update.message, "report")
         return
-    command = spoken_report_command("Обнови " + project)
-    if not command or command[0] != "start":
-        await update.message.reply_text("Обновление в текущем контуре доступно для МОД и ОСТРОВА.", reply_markup=report_keyboard())
+    try:
+        def resolve_report():
+            entries = menu_catalog()
+            selected = sheets.find_project(project)
+            if not selected:
+                raise ValueError("Проект не найден в Пульте.")
+            matches = [item for item in entries if item["name"] == selected["Проект"]]
+            if len(matches) != 1:
+                raise ValueError("Проект не определён однозначно.")
+            return project_menu.resolve(entries, matches[0]["key"], write=True)
+        item = await foreground_sheets(resolve_report)
+    except (ValueError, PermissionError) as exc:
+        await update.message.reply_text(str(exc))
         return
-    await handle_spoken_report_command(update, context, "Обнови " + command[1])
+    except Exception:
+        log.exception("Report project selection failed")
+        await update.message.reply_text("Не удалось проверить проект по Пульту.")
+        return
+    context.chat_data.pop("recent_photos", None)
+    context.chat_data["report_project"] = item["name"]
+    await update.message.reply_text("Режим отчёта: " + item["name"] +
+        ". Пришли одно голосовое или текстовое сообщение. Запись только после подтверждения. /cancel — выход.")
 
 
 async def plan_missing(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1554,6 +1574,10 @@ async def inbox_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await reply(update, context, transcript)
         return
 
+    if kind == "voice" and context.chat_data.get("report_project"):
+        await msg.reply_text("Не удалось расшифровать отчёт. Файл сохранён локально, проект не изменён. Режим отчёта сохранён: повтори голосовое или пришли текст.")
+        return
+
     info = None
     if kind != "voice":
         try:
@@ -1643,6 +1667,11 @@ async def visit_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     visit = context.chat_data.get("visit")
     msg = update.message
     if visit is None:
+        if context.chat_data.get("report_project"):
+            found = media_kind(msg)
+            if found is None or found[0] != "voice":
+                await msg.reply_text("Сейчас включён отчёт по проекту. Пришли голосовое или текст; для других файлов сначала /cancel.")
+                return
         await inbox_media(update, context)
         return
 
@@ -1994,7 +2023,7 @@ def main():
     app.add_handler(CommandHandler(["done", "gotovo"], visit_finish))
     app.add_handler(MessageHandler(filters.Regex(r"^/готово"), visit_finish))
     app.add_handler(CommandHandler(["cancel", "otmena"], cancel_menu))
-    app.add_handler(MessageHandler(filters.Regex(r"^/отмена(?:\\s|$)"), cancel_menu))
+    app.add_handler(MessageHandler(filters.Regex(r"^/отмена(?:\s|$)"), cancel_menu))
     app.add_handler(CommandHandler(["note", "z"], note_quick))
     app.add_handler(MessageHandler(filters.Regex(r"^/з(\s|$)"), note_quick))
     app.add_handler(CommandHandler(["inbox", "vhodyashie"], inbox_list))
