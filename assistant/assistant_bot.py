@@ -510,6 +510,15 @@ def read_project_brief(name):
         except Exception:
             log.exception("Individual brief read failed")
             lines.append("Раздел недоступен; отсутствие записей не подтверждено.")
+    lines.append("\nОЖИДАНИЯ ЗАКАЗЧИКА")
+    try:
+        import waiting_brief
+        project = sheets.find_project(name)
+        rows = waiting_brief.gather(project or {}, datetime.datetime.now(TZ).date())
+        lines.extend(waiting_brief.lines(rows))
+    except Exception:
+        log.exception("Individual waiting brief unavailable")
+        lines.append("Реестр ожиданий недоступен.")
     return "\n".join(lines)
 
 
