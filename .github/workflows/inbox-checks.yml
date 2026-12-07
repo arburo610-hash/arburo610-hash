@@ -8,6 +8,7 @@ on:
       - feature/migration-2026-12-05
       - feature/migration-completion-fix-2026-12-06
       - feature/work-contour-preparation-2026-12-06
+      - feature/dynamic-project-menu-2026-12-07
     paths:
       - 'assistant/**/*.py'
       - '.github/workflows/inbox-checks.yml'
