@@ -1,6 +1,6 @@
 """Conservative report adapter. No automatic contractual extensions."""
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 import hashlib
 import re
 from typing import Literal
@@ -17,15 +17,18 @@ class WaitingAction(BaseModel):
     event_id: str = ""
     expected_version: str = ""
 
-def _date(value, today, evidence):
-    if value == "today" and re.search(r"\bсегодня\b",evidence,re.I):
-        return today
+def _date(value, report_date, evidence):
+    if value in ("today", "yesterday"):
+        word = "сегодня" if value == "today" else "вчера"
+        if report_date is None or not re.search(r"\b" + word + r"\b", evidence, re.I):
+            raise ValueError("Относительная дата не подтверждена исходным отчётом")
+        return report_date - timedelta(days=value == "yesterday")
     parsed = date.fromisoformat(value)
     if parsed.strftime("%d.%m.%Y") not in evidence and value not in evidence:
         raise ValueError("Дата ожидания не подтверждена цитатой")
     return parsed
 
-def build(action, source, current, today, project_id):
+def build(action, source, current, today, project_id, *, report_date=None):
     evidence = action.evidence.strip()
     if not evidence or evidence not in source or "?" in evidence:
         raise ValueError("Нет точной цитаты ожидания")
@@ -40,7 +43,7 @@ def build(action, source, current, today, project_id):
         raise ValueError("Не подтверждён тип события")
     if not action.material.strip() or action.material.casefold() not in evidence.casefold():
         raise ValueError("Материалы не названы в цитате")
-    when = _date(action.event_date,today,evidence)
+    when = _date(action.event_date,report_date,evidence)
     records = tuple(v[1] for v in current.values())
     if action.action == "open":
         if not re.search(r"\b(?:отправила|отправил|передала|передал|переданы|отправлены)\b",evidence,re.I):
@@ -64,6 +67,6 @@ def build(action, source, current, today, project_id):
     revise(records,event,updated,today)
     return old[0],updated
 
-def preview(action):
+def preview(action, report_date=None):
     labels = {"open":"Открыть ожидание","response":"Зафиксировать ответ","resume":"Зафиксировать возобновление"}
-    return f"{labels[action.action]}: этап {action.stage}, {action.material}, {action.event_date}. Основание: «{action.evidence}». Влияние на прогноз автоматически не меняется."
+    return f"{labels[action.action]}: этап {action.stage}, {action.material}, {_date(action.event_date, report_date, action.evidence).strftime('%d.%m.%Y')}. Основание: «{action.evidence}». Влияние на прогноз автоматически не меняется."
