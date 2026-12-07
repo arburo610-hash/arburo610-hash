@@ -494,7 +494,7 @@ async def brief(update: Update, context: ContextTypes.DEFAULT_TYPE, route="comma
         log.exception("Manual management brief failed")
         await update.message.reply_text(
             "Не удалось собрать актуальный бриф. Не используй старую сводку как новую; "
-            "проверь доступ к Пульту и таблицам в тестовом Railway."
+            "проверь доступ к Пульту и таблицам в Railway текущего контура."
         )
         return
     await send_long(context.bot, update.effective_chat.id, answer)
@@ -563,7 +563,7 @@ async def prepare_project_report(update, context, project, facts):
         log.exception("Could not persist project update before processing")
         await update.message.reply_text(
             "Не могу надёжно сохранить запрос. Ничего не изменено; "
-            "проверь хранилище тестового Railway."
+            "проверь хранилище Railway текущего контура."
         )
         return
     await update.message.reply_text(
@@ -612,7 +612,7 @@ async def prepare_project_report(update, context, project, facts):
             "статусов. "
             "Для следующего шага и зависимостей используй только подтверждённые факты, "
             "а не предполагаемые достижения. "
-            "В тестовой таблице «02 Этапы» есть поля «Статус выполнения работ» и "
+            "В таблице «02 Этапы» есть поля «Статус выполнения работ» и "
             "«Статус документооборота». Предлагай правки по явно сообщённым фактам. "
             "Производственный статус: «Не начат», «В работе», «Работы выполнены». "
             "Документальный статус: «Не подготовлен», «Документы готовятся», "
@@ -868,7 +868,7 @@ async def plan_missing(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
         return
     if command_args(update).casefold().replace("жк ", "").strip() != "остров":
-        await update.message.reply_text("Только тестовый ЖК ОСТРОВ. Формат: /сроки ОСТРОВ")
+        await update.message.reply_text("Только ЖК ОСТРОВ в текущем контуре. Формат: /сроки ОСТРОВ")
         return
     try:
         data = await asyncio.wait_for(asyncio.to_thread(stage_plan.missing), timeout=35)
@@ -876,7 +876,7 @@ async def plan_missing(update: Update, context: ContextTypes.DEFAULT_TYPE):
         log.exception("Pilot stage dates unavailable")
         await update.message.reply_text("Не удалось получить даты: " + str(exc)[:400])
         return
-    lines = ["ПЛАНОВЫЕ ДАТЫ • ТЕСТ ЖК ОСТРОВ"]
+    lines = ["ПЛАНОВЫЕ ДАТЫ • ЖК ОСТРОВ"]
     for item in data:
         lines.append(
             f"Этап {item['этап']}: {item['название']}\n"
@@ -917,15 +917,15 @@ async def plan_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Предложение не подготовлено: " + str(exc)[:440] + ". Записи не было.")
         return
     keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("Подтвердить даты (ТЕСТ)", callback_data=f"plan_apply:{update.message.message_id}"),
+        InlineKeyboardButton("Подтвердить даты", callback_data=f"plan_apply:{update.message.message_id}"),
         InlineKeyboardButton("Отменить", callback_data=f"plan_cancel:{update.message.message_id}")
     ]])
     await update.message.reply_text(
-        f"ТЕСТ ЖК ОСТРОВ, этап {proposal.stage}: {proposal.stage_name}\n"
+        f"ЖК ОСТРОВ, этап {proposal.stage}: {proposal.stage_name}\n"
         f"Было: {proposal.old_start or 'не указано'} — {proposal.old_end or 'не указано'}\n"
         f"Будет: {proposal.new_start} — {proposal.new_end}\n"
-        "После подтверждения: даты в тестовой таблице проекта, тестовый Гант и журнал. "
-        "Фактические даты, акты, авансы, рабочие таблицы не меняются.",
+        "После подтверждения: плановые даты в разрешённой таблице проекта, Гант и журнал. "
+        "Фактические даты, акты, авансы и таблицы вне текущего контура не меняются.",
         reply_markup=keyboard
     )
 
@@ -974,7 +974,7 @@ async def pause_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(args) != 4 or args[0].casefold().replace("жк ", "").strip() != "остров":
         await update.message.reply_text(
             "Формат: /пауза ОСТРОВ | этап 1 | ДД.ММ.ГГГГ | Причина от заказчика\n"
-            "Дата — первый день паузы. Только тестовый ЖК ОСТРОВ."
+            "Дата — первый день паузы. Только ЖК ОСТРОВ в текущем контуре."
         )
         return
     match = re.fullmatch(r"этап\s*([123])", args[1].casefold())
@@ -1001,13 +1001,13 @@ async def pause_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Черновик паузы не подготовлен: " + str(exc)[:460])
         return
     buttons = InlineKeyboardMarkup([[
-        InlineKeyboardButton("Подтвердить паузу (ТЕСТ)", callback_data=f"pause_apply:{update.message.message_id}"),
+        InlineKeyboardButton("Подтвердить паузу", callback_data=f"pause_apply:{update.message.message_id}"),
         InlineKeyboardButton("Отменить", callback_data=f"pause_cancel:{update.message.message_id}")
     ]])
     await update.message.reply_text(
         f"ЖК ОСТРОВ · Этап {proposal.stage} · {proposal.pause_id}\n"
         f"Начало паузы: {proposal.start}\nПричина: {proposal.reason}\n"
-        "Подтверждение создаст клиентскую паузу в тестовом проекте. "
+        "Подтверждение создаст клиентскую паузу в разрешённой таблице проекта. "
         "Пока нет даты возобновления, конечный прогноз не утверждается. "
         "Срок по договору автоматически НЕ продлевается.",
         reply_markup=buttons
@@ -1049,13 +1049,13 @@ async def resume_draft(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Не удалось подготовить возобновление: " + str(exc)[:460])
         return
     buttons = InlineKeyboardMarkup([[
-        InlineKeyboardButton("Подтвердить возобновление (ТЕСТ)", callback_data=f"pause_apply:{update.message.message_id}"),
+        InlineKeyboardButton("Подтвердить возобновление", callback_data=f"pause_apply:{update.message.message_id}"),
         InlineKeyboardButton("Отменить", callback_data=f"pause_cancel:{update.message.message_id}")
     ]])
     await update.message.reply_text(
         f"ЖК ОСТРОВ · Этап {proposal.stage} · {proposal.pause_id}\n"
         f"Пауза с {proposal.start}; работа возобновлена: {proposal.resume}.\n"
-        "После подтверждения запись будет закрыта, а прогноз и тестовый Гант "
+        "После подтверждения запись будет закрыта, а прогноз и Гант текущего контура "
         "пересчитаны. Договорный срок не будет переписан.",
         reply_markup=buttons
     )
@@ -1087,12 +1087,12 @@ async def pause_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
         proposal = pause_actions.PauseProposal.model_validate_json(saved["proposal_json"])
         result = await foreground_sheets(pause_actions.apply, proposal)
         await asyncio.to_thread(update_state.save, key, "applied", detail=result)
-        await query.edit_message_text("ТЕСТ · " + result)
+        await query.edit_message_text(sheets.pult_read_source() + " · " + result)
     except Exception as exc:
         log.exception("Pause may require manual reconciliation")
         await asyncio.to_thread(update_state.save, key, "needs_review", detail=str(exc))
         await query.edit_message_text(
-            "Нужна ручная сверка: событие могло сохраниться в тестовом проекте, "
+            "Нужна ручная сверка: событие могло сохраниться в разрешённой таблице проекта, "
             "а Гант — не обновиться. Повторно не подтверждай.\n" + str(exc)[:430]
         )
 
@@ -1106,7 +1106,7 @@ async def gantt_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         data = await asyncio.wait_for(asyncio.to_thread(gantt_sync.status), timeout=55)
-        lines = ["Гант: проверка тестового ЖК ОСТРОВ (только чтение)"]
+        lines = ["Гант: проверка ЖК ОСТРОВ (только чтение)"]
         for item in data:
             mark = "требует сверки" if item["требует_сверки"] else "план совпадает"
             lines.append(
@@ -1135,7 +1135,7 @@ async def gantt_sync_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if result["changed"]:
             msg = f"Гант изолированного контура обновлён из таблицы ЖК {project.upper()}. Обновлено диапазонов: {result['writes']}."
         else:
-            msg = "ТЕСТОВЫЙ Гант совпадает с проектом; дополнительных изменений нет."
+            msg = "Гант текущего контура совпадает с проектом; дополнительных изменений нет."
         await update.message.reply_text(msg + " Рабочий Пульт и рабочий проект не менялись.")
     except Exception as exc:
         log.exception("Test Gantt sync failed")
@@ -1243,7 +1243,7 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
         return
     if os.environ.get("PROJECT_UPDATES_ENABLED", "false").lower() != "true":
         await query.edit_message_text(
-            "Запись отключена в тестовой конфигурации. "
+            "Запись отключена в текущей конфигурации. "
             "Черновик сохранён, но таблица не изменена."
         )
         return
@@ -1259,7 +1259,7 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
         await asyncio.to_thread(update_state.save, request_key, "needs_review", detail=str(e))
         await query.edit_message_text(
             "Запись могла выполниться частично. Повтор запрещён до проверки "
-            "тестовой таблицы и журнала. Ошибка: " + str(e)[:700]
+            "таблицы текущего контура и журнала. Ошибка: " + str(e)[:700]
         )
         return
 
