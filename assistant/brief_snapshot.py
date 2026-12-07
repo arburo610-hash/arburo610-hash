@@ -237,10 +237,15 @@ def gather():
                     "записи": []
                 }
         try:
-            row["ожидания заказчика"] = waiting_brief.gather(project, now.date())
+            stages = row["разделы"].get("этапы", {})
+            row["ожидания заказчика"], row["договорный расчёт"] = waiting_brief.gather_with_projection(
+                project, now.date(), stages.get("записи", []))
+            if stages.get("состояние") != "доступен":
+                row["договорный расчёт"] = None
         except Exception as exc:
             LOG.warning("Waiting brief unavailable project=%s type=%s", name, type(exc).__name__)
             row["ожидания заказчика"] = None
+            row["договорный расчёт"] = None
         row["доступ"] = (
             "все основные разделы доступны" if not errors
             else "неполный: недоступны " + ", ".join(errors)
@@ -348,6 +353,7 @@ def select_brief(snapshot):
                          "Кто отвечает", "Блокирует этап", "Статус") if q.get(k)}
                          for q in qrows[:2]],
             "ожидания заказчика": p.get("ожидания заказчика"),
+            "договорный расчёт": p.get("договорный расчёт"),
             "другие ответственные": [_compact_task(x) for x in groups["другие"][:1]],
             "сверка (только проверить, не исполнять)": [
                 {**_compact_task(x), "причина": x.get("Категория для брифа")} for x in groups["сверка"][:3]],
@@ -417,6 +423,9 @@ def render_brief(snapshot):
             lines.append("Показано вопросов: " + str(len(p["ожидания и вопросы"])) + " из " + str(p["всего вопросов в выборке"]))
         lines.append("Зарегистрированные ожидания заказчика:")
         lines.extend(waiting_brief.lines(p["ожидания заказчика"]))
+        if p["проект"] == "ЖК ОСТРОВ":
+            lines.append("Договорный расчёт (не прогноз фактического завершения):")
+            lines.extend(waiting_brief.projection_lines(p["договорный расчёт"]))
         lines.append("Сверка — только проверить актуальность, не выполнять:")
         lines.extend(task_line(t) + " | Причина: " + t["причина"] for t in p["сверка (только проверить, не исполнять)"])
         lines.append("Всего задач на сверку в выборке: " + str(p["всего задач на сверку в выборке"]))
