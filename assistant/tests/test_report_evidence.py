@@ -404,16 +404,27 @@ class SpokenReportCommandTests(unittest.IsolatedAsyncioTestCase):
         context = SimpleNamespace(chat_data={})
         self.ns["command_args"] = lambda update: "МОД"
         self.ns["prepare_project_report"] = AsyncMock()
+        from unittest.mock import Mock
+        import project_menu
+        rows = [{"Проект": "ЖК МОД", "Таблица управления": "https://docs.google.com/spreadsheets/d/mod/edit"}]
+        contour = SimpleNamespace(projects={"ЖК МОД": "mod"})
+        self.ns["menu_catalog"] = lambda: project_menu.catalog(rows, contour, True)
+        self.ns["sheets"] = SimpleNamespace(find_project=lambda name: rows[0])
+        self.ns["project_menu"] = project_menu
+        self.ns["log"] = Mock()
+        async def foreground(fn, *args):
+            return fn(*args)
+        self.ns["foreground_sheets"] = foreground
         await self.ns["project_update_draft"](update, context)
-        self.assertEqual(context.chat_data["report_project"], "МОД")
+        self.assertEqual(context.chat_data["report_project"], "ЖК МОД")
         self.ns["command_args"] = lambda update: "ОСТРОВ"
         await self.ns["report_mode"](update, context)
-        self.assertEqual(context.chat_data["report_project"], "МОД")
+        self.assertEqual(context.chat_data["report_project"], "ЖК МОД")
         query = SimpleNamespace(data="report_mode:ОСТРОВ", answer=AsyncMock(),
                                 message=update.message)
         callback = SimpleNamespace(callback_query=query)
         await self.ns["report_mode_button"](callback, context)
-        self.assertEqual(context.chat_data["report_project"], "МОД")
+        self.assertEqual(context.chat_data["report_project"], "ЖК МОД")
         query.data = "report_mode:cancel"
         await self.ns["report_mode_button"](callback, context)
         self.assertNotIn("report_project", context.chat_data)
