@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 import sheets
 import waiting_storage
+from project_calendar import CALENDAR_SHEET, parse_calendar
 from waiting_forecast import working_dates
 
 def summarize(events, today, calendar=None):
@@ -32,8 +33,13 @@ def gather(project, today):
         return None
     book = sheets._gc().open_by_key(target)
     current = waiting_storage.read(book.worksheet(waiting_storage.SHEET),today)
-    # No assumed weekends. Calendar schema must be verified before wiring.
-    return summarize([v[1] for v in current.values()],today)
+    calendar = None
+    if project.get('Проект') == 'ЖК ОСТРОВ':
+        try:
+            calendar = parse_calendar(book.worksheet(CALENDAR_SHEET).get_all_values())
+        except Exception:
+            pass  # Explicitly unknown duration, never assumed weekdays.
+    return summarize([v[1] for v in current.values()],today,calendar)
 
 def lines(rows):
     if rows is None:
