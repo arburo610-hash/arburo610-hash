@@ -75,3 +75,10 @@ class PilotIsolationTest(TestCase):
         import update_state
         with patch.dict(os.environ,{"ASSISTANT_CONTOUR":"work","TEST_PULT_SPREADSHEET_ID":contour_config.WORK.pult_id}):
             self.assertEqual(update_state._scope(),"work:"+contour_config.WORK.pult_id)
+
+    def test_pilot_visit_cannot_write(self):
+        import visits
+        with patch.object(sheets,"_active_contour",return_value=self.pilot), patch.object(sheets,"append_records") as append:
+            with self.assertRaises(PermissionError):
+                visits.save_to_sheets(None,None)
+            append.assert_not_called()
