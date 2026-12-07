@@ -25,21 +25,55 @@ def summarize(events, today, calendar=None):
                      "статус":status,"рабочие дни":days,"влияние":impact})
     return rows
 
-def gather(project, today):
-    if project.get("Проект") not in ("ЖК ОСТРОВ", "ЖК МОД"):
-        return None
+def gather_with_projection(project, today, stages=()):
+    """Read each source once for both the waiting summary and contractual projection."""
+    from stage_forecast_preview import annotate_records
+    name = project.get("Проект")
+    if name not in ("ЖК ОСТРОВ", "ЖК МОД"):
+        return None, None
     target = sheets._test_override_id(project)
     if not target:
-        return None
+        return None, None
     book = sheets._gc().open_by_key(target)
-    current = waiting_storage.read(book.worksheet(waiting_storage.SHEET),today)
-    calendar = None
-    if project.get('Проект') == 'ЖК ОСТРОВ':
+    events = calendar = pause_grid = None
+    try:
+        current = waiting_storage.read(book.worksheet(waiting_storage.SHEET),today)
+        events = [v[1] for v in current.values()]
+    except Exception:
+        pass  # Unknown registry is not an empty registry.
+    if name == "ЖК ОСТРОВ":
         try:
             calendar = parse_calendar(book.worksheet(CALENDAR_SHEET).get_all_values())
         except Exception:
-            pass  # Explicitly unknown duration, never assumed weekdays.
-    return summarize([v[1] for v in current.values()],today,calendar)
+            pass
+        try:
+            pause_grid = book.worksheet("Паузы | ТЕСТ").get_all_values()
+        except Exception:
+            pass
+    waiting = summarize(events,today,calendar) if events is not None else None
+    if name != "ЖК ОСТРОВ":
+        return waiting, None
+    projections = []
+    for row in annotate_records(stages,calendar,events,pause_grid,today):
+        projection = row.get("_contractual_projection")
+        if projection is not None:
+            projections.append({"этап":str(row.get("№","?")),
+                                "дата":projection["finish"].strftime("%d.%m.%Y") if projection["finish"] else None,
+                                "примечание":projection["note"]})
+    return waiting, projections
+
+
+def gather(project, today):
+    return gather_with_projection(project,today)[0]
+
+
+def projection_lines(rows):
+    if rows is None:
+        return ["Договорный расчёт недоступен или не подключён."]
+    if not rows:
+        return ["Нет расчёта для незавершённых этапов в доступной выборке."]
+    return [f'• Этап {r["этап"]}: ' + (r["дата"] + "; " if r["дата"] else "") + r["примечание"] + "." for r in rows]
+
 
 def lines(rows):
     if rows is None:
