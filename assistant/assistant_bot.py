@@ -859,7 +859,7 @@ async def report_mode(update, context):
         return
     command = spoken_report_command("Обнови " + project)
     if not command or command[0] != "start":
-        await update.message.reply_text("В миграционном режиме обновление доступно для МОД и ОСТРОВА.", reply_markup=report_keyboard())
+        await update.message.reply_text("Обновление в текущем контуре доступно для МОД и ОСТРОВА.", reply_markup=report_keyboard())
         return
     await handle_spoken_report_command(update, context, "Обнови " + command[1])
 
