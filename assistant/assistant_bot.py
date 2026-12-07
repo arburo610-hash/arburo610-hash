@@ -758,7 +758,7 @@ async def project_update_draft(update: Update, context: ContextTypes.DEFAULT_TYP
     await prepare_project_report(update, context, project, facts)
 
 
-async def prepare_project_report(update, context, project, facts):
+async def prepare_project_report(update, context, project, facts, *, retry=False):
     if not allowed(update):
         return
     request_key = f"{update.effective_chat.id}:{update.message.message_id}"
@@ -893,7 +893,7 @@ async def prepare_project_report(update, context, project, facts):
             "Не добавляй передачу чека в бухгалтерию, если об этом не сказано. "
             "Отправленный акт: Ожидаем подписания, если это прямо сообщено. "
             "Выставленный счёт не означает полученный аванс. "
-            "Для ожидания ответа заказчика предложи waiting_actions только при явно названных материалах, этапе, дате передачи и факте ожидания. Для ответа или возобновления используй существующий event_id и expected_version из ожидания. Цитируй целое утверждение дословно. Используй точную дату ISO только если она явно названа; относительные даты пока оставь на уточнение. Если реестр недоступен, не предлагай запись ожидания. Не меняй влияние на прогноз автоматически. Не смешивай ответ и возобновление работы. Одно событие ожидания за отчёт. "
+            "Для ожидания ответа заказчика предложи waiting_actions только при явно названных материалах, этапе, дате передачи и факте ожидания. Для ответа или возобновления используй существующий event_id и expected_version из ожидания. Цитируй целое утверждение дословно. Используй точную дату ISO только если она явно названа; для слов сегодня и вчера используй today и yesterday соответственно. При повторном анализе без даты исходного сообщения относительная дата требует уточнения. Если реестр недоступен, не предлагай запись ожидания. Не меняй влияние на прогноз автоматически. Не смешивай ответ и возобновление работы. Одно событие ожидания за отчёт. "
             "Верни только строго структурированные поля. "
         )
         parsed = await asyncio.wait_for(asyncio.to_thread(
@@ -912,6 +912,7 @@ async def prepare_project_report(update, context, project, facts):
         parsed.project_id = current["project_id"]
         parsed.pult_id = current["pult_id"]
         parsed.source_message = facts
+        parsed.report_date = '' if retry else update.message.date.astimezone(TZ).date().isoformat()
         parsed = await asyncio.wait_for(asyncio.to_thread(project_updates.prepare, parsed, facts), timeout=90)
         if parsed.patches or parsed.new_tasks or parsed.new_decisions or parsed.waiting_actions:
             await asyncio.wait_for(asyncio.to_thread(project_updates.validate, parsed), timeout=90)
@@ -961,7 +962,7 @@ async def prepare_project_report(update, context, project, facts):
             lines.append(f"Новое решение: {decision.topic} ({decision.stage})\n"
                          f"Содержание: {decision.content}\nОснование: «{decision.evidence}»")
     for action in parsed.waiting_actions:
-        lines.append(waiting_report.preview(action))
+        lines.append(waiting_report.preview(action, datetime.date.fromisoformat(parsed.report_date) if parsed.report_date else None))
     if parsed.unchanged:
         lines.append("Уже учтено, запись не требуется:")
         lines.extend("• " + x[:230] for x in parsed.unchanged)
@@ -995,7 +996,7 @@ async def retry_project_report(update, context):
     if saved["source_text"].lstrip().startswith("/"):
         await update.message.reply_text("Последний запрос не является управленческим отчётом.")
         return
-    await prepare_project_report(update, context, saved["project"], saved["source_text"])
+    await prepare_project_report(update, context, saved["project"], saved["source_text"], retry=True)
 
 
 def spoken_report_command(message):
