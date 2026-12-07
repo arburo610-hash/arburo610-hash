@@ -16,7 +16,7 @@ def working_dates(calendar, start, end):
         day += timedelta(days=1)
     return result
 
-def project_forecast(start, duration, calendar, events, stage, today):
+def project_forecast(start, duration, calendar, events, stage, today, *, formal_pauses=()):
     """Return forecast only for a fully covered interval, without moving plan.
     An open blocking wait has unknown future duration: forecast is provisional.
     """
@@ -29,6 +29,13 @@ def project_forecast(start, duration, calendar, events, stage, today):
         end = event.resumed or today
         work = working_dates(calendar, event.sent, end)
         excluded.update(stage_exclusions((event,), stage, work, today))
+    formal_pauses = tuple(formal_pauses)
+    for pause_start, resume in formal_pauses:
+        end = resume or today
+        if pause_start > today or end > today or end < pause_start or (resume is not None and end == pause_start):
+            raise ValueError('Invalid formal pause')
+        if end > pause_start:
+            excluded.update(working_dates(calendar, pause_start, end - timedelta(days=1)))
     day = start
     remaining = duration
     while remaining:
@@ -40,7 +47,7 @@ def project_forecast(start, duration, calendar, events, stage, today):
     return {
         "finish": day,
         "excluded_days": frozenset(d for d in excluded if start <= d <= day),
-        "provisional": any(e.resumed is None and e.blocks_stage is True
+        "provisional": any(resume is None for _, resume in formal_pauses) or any(e.resumed is None and e.blocks_stage is True
                            and e.contract_excludes is True for e in events),
         "unresolved": any(e.blocks_stage is None or
                           (e.blocks_stage is True and e.contract_excludes is None)
