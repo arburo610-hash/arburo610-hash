@@ -50,7 +50,7 @@ def pult_read_source():
     contour = _active_contour()
     if contour is None:
         return "Рабочий Пульт"
-    return "МИГРАЦИОННЫЙ Пульт" if contour.name == "migration" else "ТЕСТОВЫЙ Пульт"
+    return {"migration": "МИГРАЦИОННЫЙ Пульт", "pilot": "ТЕСТОВЫЙ Пульт", "work": "Рабочий Пульт"}[contour.name]
 
 # Разделы таблицы проекта: короткое имя -> префикс названия листа
 SECTIONS = {
