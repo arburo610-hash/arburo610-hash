@@ -161,13 +161,30 @@ def _spreadsheet_id(url):
 
 
 def find_project(name):
-    """Ищет проект в «Пульте» по части названия (без учёта регистра)."""
-    needle = name.lower().replace("жк", "").strip()
-    for p in list_projects():
-        if needle and needle in p.get("Проект", "").lower():
-            return p
-    return None
-
+    """Prefer exact identity; reject ambiguous partial project names."""
+    needle = str(name or "").strip().casefold()
+    if not needle:
+        return None
+    rows = list_projects()
+    exact = [p for p in rows if p.get("Проект", "").strip().casefold() == needle]
+    if len(exact) > 1:
+        raise ValueError("Название проекта неоднозначно; проверь Пульт")
+    if exact:
+        selected = exact[0]
+    else:
+        short = re.sub(r"^жк\s+", "", needle).strip()
+        if not short:
+            return None
+        matches = [p for p in rows if short in p.get("Проект", "").casefold()]
+        if len(matches) > 1:
+            raise ValueError("Уточни полное название проекта")
+        if not matches:
+            return None
+        selected = matches[0]
+    target = _spreadsheet_id(selected.get("Таблица управления"))
+    if sum(_spreadsheet_id(p.get("Таблица управления")) == target for p in rows) != 1:
+        raise ValueError("Одна таблица указана у нескольких проектов; проверь Пульт")
+    return selected
 
 
 def _test_override_id(project):
