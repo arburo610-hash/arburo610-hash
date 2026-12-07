@@ -32,7 +32,9 @@ MIGRATION = Contour(
         "ЖК МОД": "1T6ybWn_XTgheZ5yCtsuwOPuGwke59M9yCq-_xuPfMV4",
     }),
 )
-CONTOURS = MappingProxyType({c.name: c for c in (PILOT, MIGRATION)})
+# Promotion retains the verified destinations, but not the confirmation scope.
+WORK = Contour("work", MIGRATION.pult_id, MIGRATION.projects)
+CONTOURS = MappingProxyType({c.name: c for c in (PILOT, MIGRATION, WORK)})
 
 
 def validate_contour(name, pult_id, redirects, write_ids):
