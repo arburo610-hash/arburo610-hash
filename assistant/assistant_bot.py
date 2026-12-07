@@ -21,7 +21,7 @@ import openai
 from pydantic import BaseModel, Field
 
 import gpt_backend
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
 from telegram.error import BadRequest
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -30,6 +30,7 @@ import inbox
 import media
 import photo_server
 import project_updates
+import project_menu
 import stage_plan
 import gantt_sync
 import pause_actions
@@ -439,24 +440,186 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update):
         return
     await update.message.reply_text(
-        "Я ваш бизнес-ассистент. Вижу Пульт и таблицы проектов.\n\n"
-        "/сводка — задачи, ожидания и сверка актуальности\n"
-        "/отчет МОД или /обновить МОД — начать голосовой или текстовый отчёт\n"
-        "Можно выбрать проект кнопкой ниже. Запись только после подтверждения.\n"
-        "/выезд МОД объект — начать выезд: дальше шлите фото, видео, голосовые, заметки\n"
-        "/готово — собрать отчёт заказчику и протокол (можно с пожеланием: /готово коротко, акцент на розетках)\n"
-        "/отмена — выйти из выезда без отчёта\n\n"
-        "Вне выезда всё, что пришлёте (фото, голосовое, видео, «артикул обоев…»), я сохраню во «Входящие» с подписью.\n"
-        "/входящие — что накопилось\n"
-        "/разобрать МОД — собрать отчёт по заметкам проекта; /разобрать — разложить всё по проектам\n"
-        "/з текст — записать заметку дословно, без обработки\n\n"
-        "Даты и напоминания — словами или голосом: «образец обоев по МОД 2 ноября, напомни накануне», "
-        "«3 ноября доставка напольных покрытий Талисман», «что у меня на неделе?».\n\n"
-        "/сброс — начать разговор заново\n\n"
-        "Или просто спросите: «что по ЖК МОД?», «какие решения по свету в Гранатах?», "
-        "«набросай сообщение заказчице Талисмана про выезд».",
-        reply_markup=report_keyboard()
+        "Главное меню. Выбери команду в меню Telegram.\n"
+        "/report — обновить проект\n/brief — состояние проектов\n"
+        "/notes — единая база заметок\n/gantt — график\n"
+        "/help — помощь\n/cancel — выйти из текущего режима.\n"
+        "Обычные сообщения обрабатываются как прежде. "
+        "Перед сменой режима отчёта или выезда используй /cancel."
     )
+
+
+def menu_catalog():
+    sheets._cache.clear()
+    return project_menu.catalog(sheets.list_projects(), sheets._active_contour(),
+        os.environ.get("PROJECT_UPDATES_ENABLED", "false").lower() == "true")
+
+
+def menu_blocked(context):
+    return bool(context.chat_data.get("visit") or context.chat_data.get("report_project"))
+
+
+async def show_project_menu(message, mode):
+    try:
+        entries = await foreground_sheets(menu_catalog)
+    except Exception:
+        log.exception("Project menu read failed")
+        await message.reply_text("Не удалось прочитать Пульт. Попробуй позже.")
+        return
+    rows = []
+    if mode == "brief":
+        rows.append([InlineKeyboardButton("Общая сводка", callback_data="menu:all")])
+    for item in sorted(entries, key=project_menu.is_archived):
+        suffix = " · архив" if project_menu.is_archived(item) else ""
+        if item["ambiguous"]:
+            suffix += " · проверь Пульт"
+        elif mode == "report" and not item["writable"]:
+            suffix += " · только чтение"
+        rows.append([InlineKeyboardButton(item["name"][:65] + suffix,
+            callback_data=f"menu:{mode}:{item['key']}")])
+    rows.append([InlineKeyboardButton("Закрыть меню", callback_data="menu:close")])
+    await message.reply_text("Выбери проект:", reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def brief_menu(update, context):
+    if not allowed(update):
+        return
+    if menu_blocked(context):
+        await update.message.reply_text("Сначала заверши текущий режим или используй /cancel.")
+        return
+    await show_project_menu(update.message, "brief")
+
+
+def read_project_brief(name):
+    lines = ["Состояние проекта: " + name, "Только чтение."]
+    for section in ("этапы", "задачи", "решения", "вопросы"):
+        lines.append("\n" + section.upper())
+        try:
+            data = sheets.read_project_section(name, section, only_open=section in ("задачи", "вопросы"))
+            records = data["записи"]
+            if not records:
+                lines.append("Нет записей.")
+            for record in records[:40]:
+                lines.append(" · ".join(f"{k}: {v}" for k, v in record.items() if v))
+            if len(records) > 40:
+                lines.append(f"Показано 40 из {len(records)}; полный список в таблице проекта.")
+        except Exception:
+            log.exception("Individual brief read failed")
+            lines.append("Раздел недоступен; отсутствие записей не подтверждено.")
+    return "\n".join(lines)
+
+
+async def project_menu_callback(update, context):
+    if not allowed(update):
+        return
+    q = update.callback_query
+    await q.answer()
+    if q.data == "menu:close":
+        await q.edit_message_reply_markup(reply_markup=None)
+        return
+    if menu_blocked(context):
+        await q.message.reply_text("Сначала заверши текущий режим или используй /cancel.")
+        return
+    if q.data == "menu:all":
+        try:
+            answer = await foreground_sheets(compile_verified_brief)
+            await send_long(context.bot, update.effective_chat.id, answer)
+        except Exception:
+            log.exception("Menu brief failed")
+            await q.message.reply_text("Не удалось получить актуальную сводку.")
+        return
+    _, mode, key = q.data.split(":")
+    try:
+        entries = await foreground_sheets(menu_catalog)
+        item = project_menu.resolve(entries, key, write=mode == "report")
+    except PermissionError as exc:
+        await q.message.reply_text(str(exc))
+        return
+    except Exception:
+        log.exception("Project selection failed")
+        await q.message.reply_text("Не удалось проверить проект по Пульту.")
+        return
+    if mode == "report":
+        context.chat_data.pop("recent_photos", None)
+        context.chat_data["report_project"] = item["name"]
+        await q.message.reply_text("Режим отчёта: " + item["name"] +
+            ". Пришли одно голосовое или текстовое сообщение. Запись только после подтверждения. /cancel — выход.")
+    else:
+        answer = await foreground_sheets(read_project_brief, item["name"])
+        await send_long(context.bot, update.effective_chat.id, answer)
+
+
+async def notes_menu(update, context):
+    if not allowed(update):
+        return
+    if menu_blocked(context):
+        await update.message.reply_text("Сначала заверши текущий режим или используй /cancel.")
+        return
+    await update.message.reply_text(
+        "Единая база заметок. Запись через Telegram в новую схему пока не подключена. "
+        "Для записи используй Dot.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Открыть заметки",
+            url="https://docs.google.com/spreadsheets/d/1Kc2MDlUwVSvEQ2XPLdJPjunLZk27uXd7Qkh08rYTotM/edit")]]))
+
+
+async def gantt_menu(update, context):
+    if not allowed(update):
+        return
+    if menu_blocked(context):
+        await update.message.reply_text("Сначала заверши текущий режим или используй /cancel.")
+        return
+    try:
+        target = await foreground_sheets(sheets._pult_read_id)
+    except Exception:
+        await update.message.reply_text("Не удалось проверить источник графика.")
+        return
+    await update.message.reply_text("График проектов в Пульте. Открой вкладку Ганта. "
+        "Проверка сроков ОСТРОВА: /статус_ганта ОСТРОВ. "
+        "Команда не изменяет график.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Открыть Пульт и Гант",
+            url="https://docs.google.com/spreadsheets/d/" + target + "/edit")]]))
+
+
+async def help_menu(update, context):
+    if not allowed(update):
+        return
+    await update.message.reply_text(
+        "/start — главное меню\n/report — отчёт\n/brief — выбор проекта\n"
+        "/сводка — сразу общая сводка\n/notes — база заметок\n/gantt — график\n"
+        "/cancel — выйти из режима\n/update_status — статус последнего обновления\n"
+        "/retry_report — повтор неудачного отчёта без записи\n"
+        "/статус_ганта ОСТРОВ — проверка\n"
+        "/синхр_гант МОД или ОСТРОВ — синхронизация\n"
+        "/выезд — режим выезда; /готово — завершение\n"
+        "Подготовленные предложения отменяются отдельной кнопкой под предложением.")
+
+
+async def cancel_menu(update, context):
+    if not allowed(update):
+        return
+    if context.chat_data.get("visit"):
+        await visit_cancel(update, context)
+        return
+    context.chat_data.pop("report_project", None)
+    context.chat_data.pop("recent_photos", None)
+    await update.message.reply_text("Режим завершён. Таблицы не изменены. "
+        "Если предложение уже подготовлено, отмени его кнопкой под ним.")
+
+
+async def register_menu(app):
+    try:
+        await app.bot.set_my_commands([
+            BotCommand("start", "Главное меню"),
+            BotCommand("report", "Обновить проект"),
+            BotCommand("brief", "Состояние проектов"),
+            BotCommand("notes", "Заметки и фотофиксация"),
+            BotCommand("gantt", "Сроки и графики"),
+            BotCommand("help", "Помощь"),
+            BotCommand("cancel", "Выйти из режима"),
+        ])
+    except Exception:
+        log.exception("Could not register Telegram commands")
+
 
 
 def brief_request():
@@ -855,7 +1018,7 @@ async def report_mode(update, context):
         await update.message.reply_text("Режим отчёта отменён.")
         return
     if not project:
-        await update.message.reply_text("Выбери проект для отчёта:", reply_markup=report_keyboard())
+        await show_project_menu(update.message, "report")
         return
     command = spoken_report_command("Обнови " + project)
     if not command or command[0] != "start":
@@ -1813,11 +1976,16 @@ def main():
     # Fail before polling or starting background workers if routing is invalid.
     sheets._active_contour()
     token = os.environ["ASSISTANT_TELEGRAM_TOKEN"]
-    app = Application.builder().token(token).build()
+    app = Application.builder().token(token).post_init(register_menu).build()
     app.add_error_handler(telegram_error_handler)
     app.add_handler(CommandHandler("start", start))
     # Telegram принимает в командах только латиницу; русские названия — как подсказка в /start
-    app.add_handler(CommandHandler(["brief", "svodka"], brief))
+    app.add_handler(CommandHandler("brief", brief_menu))
+    app.add_handler(CommandHandler("svodka", brief))
+    app.add_handler(CommandHandler("notes", notes_menu))
+    app.add_handler(CommandHandler("gantt", gantt_menu))
+    app.add_handler(CommandHandler("help", help_menu))
+    app.add_handler(CallbackQueryHandler(project_menu_callback, pattern=r"^menu:(?:all|close|(?:brief|report):[a-f0-9]{24})$"))
     app.add_handler(MessageHandler(filters.Regex(r"^/сводка"), brief))
     app.add_handler(CommandHandler(["reset"], reset))
     app.add_handler(MessageHandler(filters.Regex(r"^/сброс"), reset))
@@ -1825,8 +1993,8 @@ def main():
     app.add_handler(MessageHandler(filters.Regex(r"^/выезд"), visit_start))
     app.add_handler(CommandHandler(["done", "gotovo"], visit_finish))
     app.add_handler(MessageHandler(filters.Regex(r"^/готово"), visit_finish))
-    app.add_handler(CommandHandler(["cancel", "otmena"], visit_cancel))
-    app.add_handler(MessageHandler(filters.Regex(r"^/отмена"), visit_cancel))
+    app.add_handler(CommandHandler(["cancel", "otmena"], cancel_menu))
+    app.add_handler(MessageHandler(filters.Regex(r"^/отмена(?:\\s|$)"), cancel_menu))
     app.add_handler(CommandHandler(["note", "z"], note_quick))
     app.add_handler(MessageHandler(filters.Regex(r"^/з(\s|$)"), note_quick))
     app.add_handler(CommandHandler(["inbox", "vhodyashie"], inbox_list))
