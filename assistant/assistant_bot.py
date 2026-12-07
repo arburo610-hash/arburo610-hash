@@ -1264,7 +1264,7 @@ async def retry_project_report(update, context):
         await update.message.reply_text("Повтор разрешён только для последнего неудачного отчёта без записи. /статус_обновления")
         return
     # Failed planning commands must not be replayed as reports.
-    if saved["source_text"].lstrip().startswith("/"):
+    if saved["source_text"].lstrip().startswith(("/", "impact:")):
         await update.message.reply_text("Последний запрос не является управленческим отчётом.")
         return
     await prepare_project_report(update, context, saved["project"], saved["source_text"], retry=True)
@@ -1742,6 +1742,9 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
             "Запрос уже завершён, отменён или требует ручной проверки. "
             "Ничего повторно не записано. /статус_обновления"
         )
+        return
+    if saved["source_text"].startswith("impact:"):
+        await query.message.reply_text("Используй кнопки подтверждения изменения ожидания.")
         return
     if action not in ("project_apply", "project_cancel"):
         await query.edit_message_text("Неизвестное действие. Ничего не записано.")
@@ -2345,7 +2348,7 @@ def main():
     app.add_handler(CallbackQueryHandler(gantt_callback, pattern=r"^gantt:(?:all|[a-f0-9]{24})$"))
     app.add_handler(CallbackQueryHandler(forecast_preview_callback, pattern=r"^forecast:[a-f0-9]{24}$"))
     app.add_handler(CallbackQueryHandler(impact_menu_callback, pattern=r"^impactmenu:[a-f0-9]{24}$"))
-    app.add_handler(CallbackQueryHandler(impact_pick_callback, pattern=r"^impactpick:[a-f0-9]{16}:\\d{1,2}$"))
+    app.add_handler(CallbackQueryHandler(impact_pick_callback, pattern=r"^impactpick:[a-f0-9]{16}:\d{1,2}$"))
     app.add_handler(CallbackQueryHandler(impact_decision_callback, pattern=r"^impact(?:apply|cancel):\d+$"))
     app.add_handler(CommandHandler("help", help_menu))
     app.add_handler(CallbackQueryHandler(project_menu_callback, pattern=r"^menu:(?:all|close|(?:brief|report):[a-f0-9]{24})$"))
