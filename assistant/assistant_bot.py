@@ -33,6 +33,7 @@ import project_updates
 import project_menu
 import stage_plan
 import gantt_sync
+import gantt_image
 import pause_actions
 import brief_snapshot
 import update_state
@@ -469,6 +470,8 @@ async def show_project_menu(message, mode):
     rows = []
     if mode == "brief":
         rows.append([InlineKeyboardButton("Общая сводка", callback_data="menu:all")])
+    elif mode == "gantt":
+        rows.append([InlineKeyboardButton("Все активные проекты", callback_data="gantt:all")])
     for item in sorted(entries, key=project_menu.is_archived):
         suffix = " · архив" if project_menu.is_archived(item) else ""
         if item["ambiguous"]:
@@ -476,7 +479,7 @@ async def show_project_menu(message, mode):
         elif mode == "report" and not item["writable"]:
             suffix += " · только чтение"
         rows.append([InlineKeyboardButton(item["name"][:65] + suffix,
-            callback_data=f"menu:{mode}:{item['key']}")])
+            callback_data=(f"gantt:{item['key']}" if mode == "gantt" else f"menu:{mode}:{item['key']}"))])
     rows.append([InlineKeyboardButton("Закрыть меню", callback_data="menu:close")])
     await message.reply_text("Выбери проект:", reply_markup=InlineKeyboardMarkup(rows))
 
@@ -562,22 +565,59 @@ async def notes_menu(update, context):
             url="https://docs.google.com/spreadsheets/d/1Kc2MDlUwVSvEQ2XPLdJPjunLZk27uXd7Qkh08rYTotM/edit")]]))
 
 
+def gather_gantt(key):
+    entries = menu_catalog()
+    selected = ([project_menu.resolve(entries, key)] if key != "all" else
+                [p for p in entries if not project_menu.is_archived(p) and not p["ambiguous"]])
+    if not selected:
+        raise ValueError("Нет доступных проектов")
+    projects, errors = [], []
+    for item in selected:
+        try:
+            records = sheets.read_project_section(item["name"], "этапы", only_open=False)["записи"]
+            projects.append((item["name"], records))
+        except Exception:
+            log.exception("Gantt project read failed")
+            errors.append(item["name"])
+    if not projects:
+        raise ValueError("Не удалось прочитать этапы")
+    image = gantt_image.render(projects, datetime.datetime.now(TZ).date())
+    return image, sheets._pult_read_id(), selected[0]["target"] if key != "all" else None, errors
+
+
 async def gantt_menu(update, context):
     if not allowed(update):
         return
     if menu_blocked(context):
         await update.message.reply_text("Сначала заверши текущий режим или используй /cancel.")
         return
-    try:
-        target = await foreground_sheets(sheets._pult_read_id)
-    except Exception:
-        await update.message.reply_text("Не удалось проверить источник графика.")
+    await show_project_menu(update.message, "gantt")
+
+
+async def gantt_callback(update, context):
+    if not allowed(update):
         return
-    await update.message.reply_text("График проектов в Пульте. Открой вкладку Ганта. "
-        "Проверка сроков ОСТРОВА: /статус_ганта ОСТРОВ. "
-        "Команда не изменяет график.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Открыть Пульт и Гант",
-            url="https://docs.google.com/spreadsheets/d/" + target + "/edit")]]))
+    q = update.callback_query
+    await q.answer()
+    if menu_blocked(context):
+        await q.message.reply_text("Сначала заверши текущий режим или используй /cancel.")
+        return
+    try:
+        picture, pult, target, errors = await foreground_sheets(gather_gantt, q.data.split(":")[1])
+    except Exception:
+        log.exception("Gantt image failed")
+        await q.message.reply_text("Не удалось построить график из актуальных данных.")
+        return
+    buttons = [[InlineKeyboardButton("Подробный дашборд",
+        url="https://docs.google.com/spreadsheets/d/" + pult + "/edit#gid=1081462424")]]
+    if target:
+        buttons.append([InlineKeyboardButton("Таблица проекта",
+            url="https://docs.google.com/spreadsheets/d/" + target + "/edit")])
+    caption = "График по текущим данным этапов. Факт включает ожидание; интервалы ожидания пока не выделены."
+    if errors:
+        caption += " Не удалось прочитать: " + ", ".join(errors)
+    await q.message.reply_photo(photo=picture, caption=caption[:1000],
+                                reply_markup=InlineKeyboardMarkup(buttons))
 
 
 async def help_menu(update, context):
@@ -2013,6 +2053,7 @@ def main():
     app.add_handler(CommandHandler("svodka", brief))
     app.add_handler(CommandHandler("notes", notes_menu))
     app.add_handler(CommandHandler("gantt", gantt_menu))
+    app.add_handler(CallbackQueryHandler(gantt_callback, pattern=r"^gantt:(?:all|[a-f0-9]{24})$"))
     app.add_handler(CommandHandler("help", help_menu))
     app.add_handler(CallbackQueryHandler(project_menu_callback, pattern=r"^menu:(?:all|close|(?:brief|report):[a-f0-9]{24})$"))
     app.add_handler(MessageHandler(filters.Regex(r"^/сводка"), brief))
