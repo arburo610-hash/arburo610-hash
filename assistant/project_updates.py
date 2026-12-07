@@ -58,6 +58,7 @@ class Proposal(BaseModel):
     project_id: str = ""
     pult_id: str = ""
     source_message: str = ""
+    report_date: str = ""
     unchanged: list[str] = Field(default_factory=list)
 
 ALLOWED_FIELDS = {
@@ -597,9 +598,10 @@ def _waiting_build(proposal, source):
     if len(proposal.waiting_actions) != 1:
         raise ValueError('Подтверждай по одному событию ожидания за отчёт')
     action = proposal.waiting_actions[0]
-    version, event = waiting_report.build(action, source, current, today, proposal.project_id)
-    if action.event_date == 'today':
-        raise ValueError('Относительная дата требует фиксации даты исходного сообщения; укажи точную дату')
+    report_date = datetime.date.fromisoformat(proposal.report_date) if proposal.report_date else None
+    if report_date is not None and report_date > today:
+        raise ValueError('Дата отчёта в будущем')
+    version, event = waiting_report.build(action, source, current, today, proposal.project_id, report_date=report_date)
     return version, event, today
 
 
