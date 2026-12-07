@@ -90,7 +90,7 @@ def render(projects, today):
     first, last = bounds(all_rows, today)
     span = (last-first).days
     width, left, right = 1200, 245, 1140
-    height = 180 + sum(85 + max(1,len(rows))*62 + sum(1 for r in rows if r[1]=="План")*50 for _,rows in sets)
+    height = 180 + sum(85 + max(1,len(rows))*100 + sum(1 for r in rows if r[1]=="План")*50 for _,rows in sets)
     if height > 9000:
         raise ValueError("Слишком много этапов; выбери отдельный проект")
     im = Image.new("RGB",(width,height),"#FFFFFF")
@@ -111,7 +111,7 @@ def render(projects, today):
         if i%step==0:
             xx=x(m)
             draw.text((xx,120),m.strftime("%m.%y"),font=small,fill="#53616C")
-            draw.line((xx,155,xx,height-40),fill="#E1E7EC",width=2)
+            
         m=(m.replace(day=28)+dt.timedelta(days=4)).replace(day=1)
         i+=1
     y=170
@@ -126,6 +126,7 @@ def render(projects, today):
                 draw.text((40,y),fit(label,1120,body),font=body,fill="#183044")
                 y+=50
             draw.text((40,y+6),kind,font=body,fill="#53616C")
+            draw.line((x(today),y+3,x(today),y+31),fill="#B54747",width=2)
             if start and end:
                 draw.rounded_rectangle((x(start),y+5,max(x(start)+4,x(end+dt.timedelta(days=1))),y+30),radius=6,fill=colors[kind])
                 dates=start.strftime("%d.%m.%y")+" – "+end.strftime("%d.%m.%y")
@@ -135,10 +136,19 @@ def render(projects, today):
                 dates=("Старт " if start else "Финиш ")+d.strftime("%d.%m.%y")+"; период не задан"
             else:
                 dates=("Данные неполны" if note=="данные неполны" else "Нет записей") if kind=="Ожидание" else "Нет дат"
-            draw.text((left,y+34),fit(dates+(" · "+note if note and not (kind=="Ожидание" and not start) else ""),right-left,small),font=small,fill="#53616C")
-            y+=62
+            draw.text((left,y+34),fit(dates,right-left,small),font=small,fill="#53616C")
+            if note and not (kind=="Ожидание" and not start):
+                # Preserve status before material; long material titles may be shortened.
+                parts = note.split(" · ")
+                if kind=="Ожидание" and len(parts)==3:
+                    note = " · ".join(parts[1:]+parts[:1])
+                text = fit(note,right-left-24,small)
+                if text != note:
+                    text += "…"
+                draw.text((left,y+63),text,font=small,fill="#53616C")
+            y+=100
         y+=20
-    draw.line((x(today),153,x(today),height-40),fill="#B54747",width=3)
+    
     draw.text((40,height-34),"Факт — календарный интервал, не учёт отработанных дней.",font=small,fill="#53616C")
     out=io.BytesIO()
     im.save(out,format="PNG")
