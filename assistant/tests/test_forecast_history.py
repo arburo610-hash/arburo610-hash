@@ -50,3 +50,57 @@ class ForecastHistoryTest(TestCase):
     def test_completed_not_written(self):
         self.row["Факт: завершение"]="09.12.2026"
         self.assertEqual(self.rows(),[])
+
+
+class MemoryHistory:
+    def __init__(self):
+        self.rows=[HEADER.copy()]
+        self.calls=0
+    def get_all_values(self):
+        return [r.copy() for r in self.rows]
+    def append_rows(self,rows,**kwargs):
+        assert kwargs=={"value_input_option":"RAW","table_range":"A1:I"}
+        self.calls+=1
+        self.rows.extend(r.copy() for r in rows)
+
+class HistoryAppendTest(TestCase):
+    def setUp(self):
+        from forecast_history import append_verified
+        self.append=append_verified
+        self.ws=MemoryHistory()
+        self.row=["id","2026-12-10","2","calculated_quota","2026-12-07","2026-12-11","0","source","contractual"]
+
+    def test_append_and_duplicate(self):
+        self.assertEqual(self.append(self.ws,[self.row]),1)
+        self.assertEqual(self.append(self.ws,[self.row]),0)
+        self.assertEqual(self.ws.calls,1)
+
+    def test_missing_readback(self):
+        from unittest.mock import Mock
+        self.ws.append_rows=Mock()
+        with self.assertRaisesRegex(RuntimeError,"не повторять"):
+            self.append(self.ws,[self.row])
+        self.ws.append_rows.assert_called_once()
+
+    def test_uncertain_append(self):
+        original=self.ws.append_rows
+        def fail(rows,**kwargs):
+            original(rows,**kwargs)
+            raise TimeoutError("Lost acknowledgement")
+        self.ws.append_rows=fail
+        with self.assertRaisesRegex(RuntimeError,"не повторять"):
+            self.append(self.ws,[self.row])
+        self.assertEqual(self.ws.calls,1)
+
+    def test_wrong_header(self):
+        self.ws.rows=[["Unexpected"]]
+        with self.assertRaises(ValueError):
+            self.append(self.ws,[self.row])
+        self.assertEqual(self.ws.calls,0)
+
+    def test_disabled_pilot_guard(self):
+        from unittest.mock import patch
+        from forecast_history import save_pilot_snapshot
+        with patch.dict("os.environ",{"FORECAST_HISTORY_ENABLED":"false"}):
+            with self.assertRaises(PermissionError):
+                save_pilot_snapshot("ЖК ОСТРОВ","project","pult",date(2026,12,10))
