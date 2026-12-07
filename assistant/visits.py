@@ -207,6 +207,9 @@ def write_report(visit, result):
 
 def save_to_sheets(visit, result):
     """Записывает вопросы, задачи и события выезда в таблицу проекта. Возвращает текст-итог."""
+    contour = sheets._active_contour()
+    if contour is not None and contour.name == "pilot":
+        raise PermissionError("Запись выездов отключена в тестовом контуре")
     source = f"Выезд {visit.date}, {visit.place}"
     done = []
     if result.client_questions:
