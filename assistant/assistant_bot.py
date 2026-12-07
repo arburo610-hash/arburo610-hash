@@ -584,7 +584,22 @@ def gather_gantt(key):
                 except Exception:
                     log.exception("Gantt waiting registry read failed")
                     errors.append(item["name"] + " (реестр ожиданий)")
-            projects.append((item["name"], records, pauses))
+            waiting = []
+            incomplete = False
+            if item["name"] in ("ЖК ОСТРОВ", "ЖК МОД"):
+                try:
+                    import waiting_storage
+                    ws = sheets._gc().open_by_key(item["target"]).worksheet(waiting_storage.SHEET)
+                    current = waiting_storage.read(ws, datetime.datetime.now(TZ).date())
+                    waiting = [v[1] for v in current.values()]
+                except Exception:
+                    log.exception("Customer waiting history read failed")
+                    errors.append(item["name"] + " (история ожиданий)")
+                    incomplete = True
+            else:
+                incomplete = True
+            incomplete = incomplete or any(e.startswith(item["name"] + " (") for e in errors)
+            projects.append((item["name"], records, pauses, waiting, incomplete))
         except Exception:
             log.exception("Gantt project read failed")
             errors.append(item["name"])
@@ -622,7 +637,7 @@ async def gantt_callback(update, context):
     if target:
         buttons.append([InlineKeyboardButton("Таблица проекта",
             url="https://docs.google.com/spreadsheets/d/" + target + "/edit")])
-    caption = "График по текущим данным этапов. Факт — календарный интервал. Ожидания показаны только по зарегистрированным записям."
+    caption = "График по текущим данным этапов. Факт — календарный интервал. Ожидания и формальные паузы показаны по зарегистрированным записям; полосы не суммируются. Отсутствие данных не означает отсутствие ожиданий."
     if errors:
         caption += " Не удалось прочитать: " + ", ".join(errors)
     await q.message.reply_photo(photo=picture, caption=caption[:1000],
