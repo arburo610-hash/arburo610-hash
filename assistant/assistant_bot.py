@@ -618,6 +618,81 @@ def gather_gantt(key):
     return image, sheets._pult_read_id(), selected[0]["target"] if key != "all" else None, errors
 
 
+def gather_forecast_preview(key):
+    import stage_forecast_preview as preview
+    import waiting_storage
+    from project_calendar import CALENDAR_SHEET, parse_calendar, formal_pauses
+    item = project_menu.resolve(menu_catalog(), key)
+    if item["name"] != "ЖК ОСТРОВ":
+        return "Расчёт пока подключён только для ЖК ОСТРОВ: календарь и правила других проектов не проверены."
+    today = datetime.datetime.now(TZ).date()
+    records = sheets.read_project_section(item["name"], "этапы", only_open=False)["записи"]
+    book = sheets._gc().open_by_key(item["target"])
+    calendar = events = pause_grid = None
+    try:
+        calendar = parse_calendar(book.worksheet(CALENDAR_SHEET).get_all_values())
+    except Exception:
+        log.exception("Forecast calendar unavailable")
+    try:
+        events = [v[1] for v in waiting_storage.read(book.worksheet(waiting_storage.SHEET),today).values()]
+    except Exception:
+        log.exception("Forecast waiting history unavailable")
+    try:
+        pause_grid = book.worksheet("Паузы | ТЕСТ").get_all_values()
+    except Exception:
+        log.exception("Forecast formal pauses unavailable")
+    statuses = {
+        "completed":"Работы завершены; факт сохранён",
+        "completed_without_date":"Работы завершены; дата требует проверки",
+        "conditions_pending":"Условия начала не подтверждены",
+        "start_rule_unverified":"Правило отсчёта не проверено",
+        "sources_incomplete":"Источники неполны; расчёт недоступен",
+        "review_required":"Влияние ожидания требует проверки",
+        "provisional":"Предварительный договорный расчёт; открытая пауза",
+        "calculated_quota":"Расчёт договорной продолжительности",
+        "remaining_work_required":"Требуется оценка остатка работ",
+        "calculation_unavailable":"Расчёт недоступен",
+    }
+    lines = ["Расчёт сроков — " + item["name"], "Только чтение. Расчёт договорного срока не является прогнозом фактического завершения."]
+    if not records:
+        lines.append("Нет данных по этапам.")
+    for row in records:
+        try:
+            pauses = formal_pauses(pause_grid,int(row["№"]),today) if pause_grid is not None else None
+        except (ValueError, KeyError, TypeError):
+            pauses = None
+        try:
+            r = preview.preview_stage(row,calendar,events,pauses,today)
+            lines.extend(["", "Этап " + str(r["stage"]) + ": " + str(row.get("Этап","")),
+                          "План: " + str(r["plan_start"] or "—") + " — " + str(r["plan_finish"] or "—"),
+                          "Прогноз в таблице: " + str(r["stored_forecast"] or "не установлен"),
+                          statuses.get(r["status"],"Требуется проверка")])
+            if r.get("actual_finish"):
+                lines.append("Факт: " + r["actual_finish"].strftime("%d.%m.%Y"))
+            if r.get("calculated_finish"):
+                lines.append("Расчётная дата: " + r["calculated_finish"].strftime("%d.%m.%Y") +
+                             "; исключено рабочих дней: " + str(r["excluded_workdays"]))
+        except (ValueError, KeyError, TypeError):
+            lines.append("Этап " + str(row.get("№","?")) + ": данные требуют проверки")
+    return "\n".join(lines)
+
+
+async def forecast_preview_callback(update, context):
+    if not allowed(update):
+        return
+    q = update.callback_query
+    await q.answer()
+    if menu_blocked(context):
+        await q.message.reply_text("Сначала заверши текущий режим или используй /cancel.")
+        return
+    try:
+        answer = await foreground_sheets(gather_forecast_preview,q.data.split(":")[1])
+        await q.message.reply_text(answer)
+    except Exception:
+        log.exception("Forecast preview failed")
+        await q.message.reply_text("Не удалось получить расчёт сроков. Данные не изменены.")
+
+
 async def gantt_menu(update, context):
     if not allowed(update):
         return
@@ -644,6 +719,7 @@ async def gantt_callback(update, context):
     buttons = [[InlineKeyboardButton("Подробный дашборд",
         url="https://docs.google.com/spreadsheets/d/" + pult + "/edit#gid=1081462424")]]
     if target:
+        buttons.append([InlineKeyboardButton("Посмотреть расчёт сроков", callback_data="forecast:" + q.data.split(":")[1])])
         buttons.append([InlineKeyboardButton("Таблица проекта",
             url="https://docs.google.com/spreadsheets/d/" + target + "/edit")])
     caption = "График по текущим данным этапов. Факт — календарный интервал. Ожидания и формальные паузы показаны по зарегистрированным записям; полосы не суммируются. Отсутствие данных не означает отсутствие ожиданий."
@@ -2091,6 +2167,7 @@ def main():
     app.add_handler(CommandHandler("notes", notes_menu))
     app.add_handler(CommandHandler("gantt", gantt_menu))
     app.add_handler(CallbackQueryHandler(gantt_callback, pattern=r"^gantt:(?:all|[a-f0-9]{24})$"))
+    app.add_handler(CallbackQueryHandler(forecast_preview_callback, pattern=r"^forecast:[a-f0-9]{24}$"))
     app.add_handler(CommandHandler("help", help_menu))
     app.add_handler(CallbackQueryHandler(project_menu_callback, pattern=r"^menu:(?:all|close|(?:brief|report):[a-f0-9]{24})$"))
     app.add_handler(MessageHandler(filters.Regex(r"^/сводка"), brief))
