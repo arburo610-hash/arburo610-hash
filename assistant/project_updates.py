@@ -696,7 +696,8 @@ def apply(proposal: Proposal):
                 "Тип": "Изменение", "Содержание": "; ".join(log_items)[:3500],
                 "Ответственный / участник": "Я / GPT-ассистент",
                 "Источник": ("Подтверждённое сообщение в миграционном Telegram" if contour.name == "migration"
-                             else "Подтверждённое сообщение в тестовом Telegram"),
+                             else "Подтверждённое сообщение в рабочем Telegram" if contour.name == "work"
+                              else "Подтверждённое сообщение в тестовом Telegram"),
                 "Комментарий": ("Исходное сообщение: " + proposal.source_message)[:2000],
             }])
         except Exception as exc:
