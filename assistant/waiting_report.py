@@ -32,6 +32,18 @@ def build(action, source, current, today, project_id, *, report_date=None):
     evidence = action.evidence.strip()
     if not evidence or evidence not in source or "?" in evidence:
         raise ValueError("Нет точной цитаты ожидания")
+    # A model must not cut off a negation or question at a sentence edge.
+    occurrences = list(re.finditer(re.escape(evidence), source))
+    if len(occurrences) != 1:
+        raise ValueError("Цитата неоднозначна")
+    match = occurrences[0]
+    before = source[:match.start()].rstrip()
+    after = source[match.end():].lstrip()
+    if (before and before[-1] not in ".!?\n") or (after and evidence[-1] not in ".!?\n" and after[0] not in ".!"):
+        raise ValueError("Требуется полное утверждение без обрезки контекста")
+    if after.startswith("?"):
+        raise ValueError("Вопрос не подтверждает событие")
+
     if re.search(r"\b(?:не|если|буду|планирую|завтра|возможно|наверное)\b",evidence,re.I):
         raise ValueError("Ожидание не подтверждено")
     patterns = {
@@ -43,6 +55,13 @@ def build(action, source, current, today, project_id, *, report_date=None):
         raise ValueError("Не подтверждён тип события")
     if not action.material.strip() or action.material.casefold() not in evidence.casefold():
         raise ValueError("Материалы не названы в цитате")
+    if action.action == "response":
+        if not re.search(r"\b(?:комментар\w*|отзыв\w*|ответ\w*|согласовани\w*|правк\w*|обратн\w*\s+связ\w*)\b",evidence,re.I):
+            raise ValueError("Не подтверждена обратная связь по материалам")
+        if not re.search(r"\b(?:заказчик\w*|клиент\w*)\b",evidence,re.I):
+            raise ValueError("Не подтверждён источник ответа")
+        if re.search(r"\b(?:аванс\w*|оплат\w*|плат[её]ж\w*|сч[её]т\w*)\b",evidence,re.I):
+            raise ValueError("Оплата не является обратной связью")
     when = _date(action.event_date,report_date,evidence)
     records = tuple(v[1] for v in current.values())
     if action.action == "open":
