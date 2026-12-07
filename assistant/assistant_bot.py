@@ -835,6 +835,26 @@ def prepare_impact_payload(payload, apply):
             f"Основание: {payload['evidence']}\nРасчёт срока будет отдельным действием.")
 
 
+async def save_forecast_after_waiting(project, target, pult):
+    """Derived history is independent of the already verified source update.
+    Never retry automatically, never enable writes outside the pilot.
+    """
+    import contour_config
+    import forecast_history
+    if (os.environ.get("FORECAST_HISTORY_ENABLED","false").lower() != "true"
+            or project != "ЖК ОСТРОВ"
+            or pult != contour_config.PILOT.pult_id
+            or target != contour_config.PILOT.projects.get(project)):
+        return ""
+    try:
+        count = await foreground_sheets(forecast_history.save_pilot_snapshot,
+            project,target,pult,datetime.datetime.now(TZ).date())
+        return f" История договорных расчётов проверена; добавлено записей: {count}."
+    except Exception:
+        log.exception("Forecast history failed after confirmed source write")
+        return " Ожидание сохранено. История расчётов требует проверки; не повторяй исходный отчёт."
+
+
 async def impact_decision_callback(update, context):
     if not allowed(update):
         return
@@ -871,7 +891,8 @@ async def impact_decision_callback(update, context):
         await asyncio.to_thread(update_state.save,key,"needs_review",detail=str(exc))
         await q.edit_message_text("Результат требует сверки. Не повторяй запись автоматически.")
         return
-    await q.edit_message_text("Влияние ожидания сохранено. Для расчёта открой график заново.")
+    history_note = await save_forecast_after_waiting(payload["project"],payload["target"],payload["pult"])
+    await q.edit_message_text("Влияние ожидания сохранено. Для расчёта открой график заново."+history_note)
 
 
 async def gantt_menu(update, context):
@@ -1793,8 +1814,11 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
         return
 
     # Source write already verified; projection failures cannot invalidate it.
+    history_note = ""
+    if proposal.waiting_actions:
+        history_note = await save_forecast_after_waiting(proposal.project,proposal.project_id,proposal.pult_id)
     try:
-        await query.edit_message_text("Google Sheets подтвердил обновление: " + ", ".join(changed))
+        await query.edit_message_text("Google Sheets подтвердил обновление: " + ", ".join(changed) + history_note)
     except Exception:
         log.exception("Telegram acknowledgement failed after durable project write")
     if proposal.project in (gantt_sync.PROJECT, gantt_sync.MOD_PROJECT):
