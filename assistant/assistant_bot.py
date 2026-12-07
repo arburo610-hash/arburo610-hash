@@ -1572,8 +1572,13 @@ async def project_update_decision(update: Update, context: ContextTypes.DEFAULT_
             "Ничего повторно не записано. /статус_обновления"
         )
         return
+    if action not in ("project_apply", "project_cancel"):
+        await query.edit_message_text("Неизвестное действие. Ничего не записано.")
+        return
     if action == "project_cancel":
-        await asyncio.to_thread(update_state.save, request_key, "cancelled")
+        if not await asyncio.to_thread(update_state.claim_cancel, request_key):
+            await query.edit_message_text("Запрос уже принят к обработке. Отмена невозможна; проверь /статус_обновления.")
+            return
         context.chat_data.pop("pending_project_update", None)
         await query.edit_message_text("Отменено. Ничего не записано.")
         return
