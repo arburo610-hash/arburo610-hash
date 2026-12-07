@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 import reminders
 import sheets
+import waiting_brief
 
 LOG = logging.getLogger("assistant.brief_snapshot")
 TZ = ZoneInfo("Europe/Moscow")
@@ -235,6 +236,11 @@ def gather():
                     "ошибка": type(exc).__name__,
                     "записи": []
                 }
+        try:
+            row["ожидания заказчика"] = waiting_brief.gather(project, now.date())
+        except Exception as exc:
+            LOG.warning("Waiting brief unavailable project=%s type=%s", name, type(exc).__name__)
+            row["ожидания заказчика"] = None
         row["доступ"] = (
             "все основные разделы доступны" if not errors
             else "неполный: недоступны " + ", ".join(errors)
@@ -341,6 +347,7 @@ def select_brief(snapshot):
             "ожидания и вопросы": [{k: q[k] for k in ("ID", "Вопрос", "Что нужно решить",
                          "Кто отвечает", "Блокирует этап", "Статус") if q.get(k)}
                          for q in qrows[:2]],
+            "ожидания заказчика": p.get("ожидания заказчика"),
             "другие ответственные": [_compact_task(x) for x in groups["другие"][:1]],
             "сверка (только проверить, не исполнять)": [
                 {**_compact_task(x), "причина": x.get("Категория для брифа")} for x in groups["сверка"][:3]],
@@ -408,6 +415,8 @@ def render_brief(snapshot):
             lines.append("• Не выделены в проверенной выборке.")
         if p["всего вопросов в выборке"] > len(p["ожидания и вопросы"]):
             lines.append("Показано вопросов: " + str(len(p["ожидания и вопросы"])) + " из " + str(p["всего вопросов в выборке"]))
+        lines.append("Зарегистрированные ожидания заказчика:")
+        lines.extend(waiting_brief.lines(p["ожидания заказчика"]))
         lines.append("Сверка — только проверить актуальность, не выполнять:")
         lines.extend(task_line(t) + " | Причина: " + t["причина"] for t in p["сверка (только проверить, не исполнять)"])
         lines.append("Всего задач на сверку в выборке: " + str(p["всего задач на сверку в выборке"]))
