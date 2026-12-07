@@ -69,6 +69,9 @@ def _find_row(ws, note_id):
 
 def sync(note):
     """Синхронизирует запись в общий журнал. Старую строку удаляет лишь после успешной записи."""
+    contour = sheets._active_contour()
+    if contour is not None and contour.name == "pilot":
+        return None  # pilot notes remain local; never mirror to shared journal
     with _lock:
         target = table_for(note.get("project", ""))
         if not target:
