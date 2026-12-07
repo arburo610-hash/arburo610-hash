@@ -30,6 +30,7 @@ import inbox
 import media
 import photo_server
 import project_updates
+import waiting_report
 import project_menu
 import stage_plan
 import gantt_sync
@@ -892,6 +893,7 @@ async def prepare_project_report(update, context, project, facts):
             "Не добавляй передачу чека в бухгалтерию, если об этом не сказано. "
             "Отправленный акт: Ожидаем подписания, если это прямо сообщено. "
             "Выставленный счёт не означает полученный аванс. "
+            "Для ожидания ответа заказчика предложи waiting_actions только при явно названных материалах, этапе, дате передачи и факте ожидания. Для ответа или возобновления используй существующий event_id и expected_version из ожидания. Цитируй целое утверждение дословно. Используй точную дату ISO только если она явно названа; относительные даты пока оставь на уточнение. Если реестр недоступен, не предлагай запись ожидания. Не меняй влияние на прогноз автоматически. Не смешивай ответ и возобновление работы. Одно событие ожидания за отчёт. "
             "Верни только строго структурированные поля. "
         )
         parsed = await asyncio.wait_for(asyncio.to_thread(
@@ -911,7 +913,7 @@ async def prepare_project_report(update, context, project, facts):
         parsed.pult_id = current["pult_id"]
         parsed.source_message = facts
         parsed = await asyncio.wait_for(asyncio.to_thread(project_updates.prepare, parsed, facts), timeout=90)
-        if parsed.patches or parsed.new_tasks or parsed.new_decisions:
+        if parsed.patches or parsed.new_tasks or parsed.new_decisions or parsed.waiting_actions:
             await asyncio.wait_for(asyncio.to_thread(project_updates.validate, parsed), timeout=90)
             context.chat_data["pending_project_update"] = parsed
             await asyncio.to_thread(
@@ -958,13 +960,15 @@ async def prepare_project_report(update, context, project, facts):
         else:
             lines.append(f"Новое решение: {decision.topic} ({decision.stage})\n"
                          f"Содержание: {decision.content}\nОснование: «{decision.evidence}»")
+    for action in parsed.waiting_actions:
+        lines.append(waiting_report.preview(action))
     if parsed.unchanged:
         lines.append("Уже учтено, запись не требуется:")
         lines.extend("• " + x[:230] for x in parsed.unchanged)
     if parsed.unresolved:
         lines.append("Требует уточнения или отдельного согласования:")
         lines.extend("• " + x[:230] for x in parsed.unresolved)
-    if not parsed.patches and not parsed.new_tasks and not parsed.new_decisions:
+    if not parsed.patches and not parsed.new_tasks and not parsed.new_decisions and not parsed.waiting_actions:
         lines.append("Нет однозначных изменений, новых задач или решений. Ничего не записано.")
         context.chat_data.pop("pending_project_update", None)
         await send_long(context.bot, update.effective_chat.id, "\n".join(lines))
@@ -976,7 +980,7 @@ async def prepare_project_report(update, context, project, facts):
     ]])
     await update.message.reply_text(
         "Это черновик. Изменения в таблице НЕ сохранены. Подтверждение применяется только "
-        "к перечисленным правкам, новым задачам и решениям. После записи обновляется сводка изолированного контура.",
+        "к перечисленным правкам, новым задачам, решениям и ожиданиям. После записи обновляется сводка изолированного контура.",
         reply_markup=kb)
 
 
