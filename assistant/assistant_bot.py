@@ -582,14 +582,17 @@ def gather_gantt(key):
     if not selected:
         raise ValueError("Нет доступных проектов")
     projects, errors = [], []
+    today = datetime.datetime.now(TZ).date()
     for item in selected:
         try:
             records = sheets.read_project_section(item["name"], "этапы", only_open=False)["записи"]
             pauses = []
+            pause_grid = None
             if item["name"] == "ЖК ОСТРОВ":
                 try:
                     ws = sheets._gc().open_by_key(item["target"]).worksheet("Паузы | ТЕСТ")
-                    pauses = sheets._rows_as_dicts(ws.get_all_values())
+                    pause_grid = ws.get_all_values()
+                    pauses = sheets._rows_as_dicts(pause_grid)
                 except Exception:
                     log.exception("Gantt waiting registry read failed")
                     errors.append(item["name"] + " (реестр ожиданий)")
@@ -608,13 +611,24 @@ def gather_gantt(key):
             else:
                 incomplete = True
             incomplete = incomplete or any(e.startswith(item["name"] + " (") for e in errors)
+            if item["name"] == "ЖК ОСТРОВ":
+                from project_calendar import CALENDAR_SHEET, parse_calendar
+                from stage_forecast_preview import annotate_records
+                calendar = None
+                try:
+                    ws = sheets._gc().open_by_key(item["target"]).worksheet(CALENDAR_SHEET)
+                    calendar = parse_calendar(ws.get_all_values())
+                except Exception:
+                    log.exception("Gantt calendar unavailable")
+                    errors.append(item["name"] + " (календарь)")
+                records = annotate_records(records,calendar,None if incomplete else waiting,pause_grid,today)
             projects.append((item["name"], records, pauses, waiting, incomplete))
         except Exception:
             log.exception("Gantt project read failed")
             errors.append(item["name"])
     if not projects:
         raise ValueError("Не удалось прочитать этапы")
-    image = gantt_image.render(projects, datetime.datetime.now(TZ).date())
+    image = gantt_image.render(projects, today)
     return image, sheets._pult_read_id(), selected[0]["target"] if key != "all" else None, errors
 
 
@@ -890,7 +904,7 @@ async def gantt_callback(update, context):
         buttons.append([InlineKeyboardButton("Ожидания заказчика", callback_data="impactmenu:" + q.data.split(":")[1])])
         buttons.append([InlineKeyboardButton("Таблица проекта",
             url="https://docs.google.com/spreadsheets/d/" + target + "/edit")])
-    caption = "График по текущим данным этапов. Факт — календарный интервал. Ожидания и формальные паузы показаны по зарегистрированным записям; полосы не суммируются. Отсутствие данных не означает отсутствие ожиданий."
+    caption = "График по текущим данным этапов. Факт — календарный интервал. Ожидания и формальные паузы показаны по зарегистрированным записям; полосы не суммируются. Отсутствие данных не означает отсутствие ожиданий. Расчёт — договорная дата, не обещание завершения; план и прогноз из таблицы сохранены."
     if errors:
         caption += " Не удалось прочитать: " + ", ".join(errors)
     await q.message.reply_photo(photo=picture, caption=caption[:1000],
