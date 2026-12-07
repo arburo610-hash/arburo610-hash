@@ -57,7 +57,9 @@ def _scope():
     contour = contour_config.CONTOURS.get(name)
     if contour is None or contour.pult_id != pult:
         raise PermissionError("Неверный контур подтверждения")
-    return contour.name + ":" + contour.pult_id
+    scope = contour.name + ":" + contour.pult_id
+    # Retain old requests for audit, but never accept their old buttons in the new pilot.
+    return scope + ":waiting-v2" if contour.name == "pilot" else scope
 
 
 def _scoped_key(key, scope):
