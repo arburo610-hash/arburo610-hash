@@ -298,12 +298,13 @@ def _confirmed_date_from_rows(rows, source_name):
     if not rows or not all(h in rows[0] for h in required):
         raise ValueError("Изменены заголовки журнала проекта")
     columns = [rows[0].index(h) for h in required]
+    sources = {source_name} if isinstance(source_name, str) else set(source_name)
     dates = []
     for row in rows[1:]:
         if len(row) <= max(columns):
             continue
         date, kind, source = (row[i].strip() for i in columns)
-        if kind != "Изменение" or source != source_name:
+        if kind != "Изменение" or source not in sources:
             continue
         if not date:
             raise ValueError("В подтверждённой записи журнала отсутствует дата")
@@ -332,6 +333,7 @@ def sync_summary(project_name=PROJECT):
         confirmed_date = _confirmed_date_from_rows(
             ranges[1].get("values", []),
             "Подтверждённое сообщение в миграционном Telegram" if contour.name == "migration"
+            else ("Подтверждённое сообщение в миграционном Telegram", "Подтверждённое сообщение в рабочем Telegram") if contour.name == "work"
             else "Подтверждённое сообщение в тестовом Telegram")
         if len(values) != 4:
             raise ValueError("Неполная панель проекта")
