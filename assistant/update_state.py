@@ -116,3 +116,12 @@ def claim_apply(key):
         result = db.execute("UPDATE updates SET state='applying', updated_at=? WHERE key=? AND scope=? AND state='ready'",
                             (_now(), _scoped_key(key, scope), scope))
         return result.rowcount == 1
+
+
+def claim_cancel(key):
+    """Cancel only an unclaimed ready request, atomically with claim_apply."""
+    scope = _scope()
+    with _LOCK, _connect() as db:
+        result = db.execute("UPDATE updates SET state='cancelled', updated_at=? WHERE key=? AND scope=? AND state='ready'",
+                            (_now(), _scoped_key(key, scope), scope))
+        return result.rowcount == 1
