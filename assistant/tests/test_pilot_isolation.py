@@ -82,3 +82,39 @@ class PilotIsolationTest(TestCase):
             with self.assertRaises(PermissionError):
                 visits.save_to_sheets(None,None)
             append.assert_not_called()
+
+
+class WaitingFallbackTest(TestCase):
+    def test_exact_pilot_report(self):
+        import waiting_report
+        from datetime import date
+        source = "01.12.2026 отправила заказчику тестовую стилистическую концепцию второго этапа и жду обратной связи."
+        action = waiting_report.explicit_open_candidate(source)
+        self.assertIsNotNone(action)
+        self.assertEqual((action.stage, action.event_date, action.material), (2, "2026-12-01", "тестовую стилистическую концепцию"))
+        version, event = waiting_report.build(action, source, {}, date(2026,12,8), "synthetic")
+        self.assertEqual(event.sent, date(2026,12,1))
+        self.assertEqual(version, "-")
+
+    def test_unsafe_reports_not_registered(self):
+        import waiting_report
+        for source in (
+            "01.12.2026 планирую отправить заказчику концепцию второго этапа и жду обратной связи.",
+            "01.12.2026 не отправила заказчику концепцию второго этапа и жду обратной связи.",
+            "Отправила заказчику концепцию второго этапа и жду обратной связи.",
+            "01.12.2026 отправила заказчику концепцию второго этапа и жду обратной связи?",
+            "01.12.2026 отправила заказчику концепцию второго этапа и жду обратной связи. Возможно, ошиблась.",
+        ):
+            with self.subTest(source=source):
+                self.assertIsNone(waiting_report.explicit_open_candidate(source))
+        self.assertTrue(waiting_report.mentions_client_wait("Отправила заказчику концепцию второго этапа и жду обратной связи."))
+
+    def test_prepare_recovers_missing_model_action(self):
+        import project_updates as p
+        from datetime import date
+        source = "01.12.2026 отправила заказчику тестовую стилистическую концепцию второго этапа и жду обратной связи."
+        proposal = p.Proposal(project="ЖК ОСТРОВ", summary="synthetic", source_message=source)
+        with patch.object(p,"_check_proposal_target"), patch.object(p,"_snapshot",return_value=(None,None,{"задачи":[["ID","Задача"]],"решения":[["Тема"]]})), patch.object(p.waiting_storage,"_target"), patch.object(p.waiting_storage,"read",return_value={}):
+            result=p.prepare(proposal,source)
+            self.assertEqual(len(result.waiting_actions),1)
+            self.assertEqual(result.waiting_actions[0].stage,2)
