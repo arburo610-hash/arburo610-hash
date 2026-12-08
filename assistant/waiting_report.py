@@ -89,3 +89,40 @@ def build(action, source, current, today, project_id, *, report_date=None):
 def preview(action, report_date=None):
     labels = {"open":"Открыть ожидание","response":"Зафиксировать ответ","resume":"Зафиксировать возобновление"}
     return f"{labels[action.action]}: этап {action.stage}, {action.material}, {_date(action.event_date, report_date, action.evidence).strftime('%d.%m.%Y')}. Основание: «{action.evidence}». Влияние на прогноз автоматически не меняется."
+
+
+def explicit_open_candidate(source):
+    """Conservative fallback for one explicit, dated delivery and client wait.
+
+    Never infer a stage from the active project, or split ambiguous sentences.
+    Returned actions still pass build() and separate user confirmation.
+    """
+    evidence = source.strip()
+    if not evidence or re.search(r"\b(?:не|если|буду|планирую|завтра|возможно|наверное)\b|\?", evidence, re.I):
+        return None
+    match = re.fullmatch(
+        r"(?P<date>\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2}|сегодня|вчера)\s+"
+        r"(?:отправила|отправил|передала|передал)\s+(?:заказчику|заказчице|клиенту|клиентке)\s+"
+        r"(?P<material>[^.!?;\n]+?)\s+"
+        r"(?P<stage>первого|второго|третьего|1-го|2-го|3-го)\s+этапа\s+"
+        r"и\s+(?:жду|ожидаю)\s+(?:обратной связи|ответа|комментариев)(?:\s+от\s+заказчика)?[.!]?",
+        evidence, re.I)
+    if not match:
+        return None
+    stage = {"первого":1,"второго":2,"третьего":3,"1-го":1,"2-го":2,"3-го":3}[match["stage"].casefold()]
+    raw = match["date"].casefold()
+    try:
+        when = {"сегодня":"today","вчера":"yesterday"}.get(raw)
+        if when is None:
+            when = date.fromisoformat(raw).isoformat() if "-" in raw else date(*map(int,raw.split(".")[::-1])).isoformat()
+    except ValueError:
+        return None
+    return WaitingAction(action="open", stage=stage, material=match["material"].strip(),
+                         event_date=when, evidence=evidence)
+
+
+def mentions_client_wait(source):
+    """Diagnostic only: never authorizes an event or a contractual pause."""
+    return bool(re.search(r"\b(?:жду|ожидаю|ожидаем)\b",source,re.I)
+                and re.search(r"\b(?:заказчик\w*|клиент\w*)\b",source,re.I)
+                and re.search(r"\b(?:обратной связи|ответа|комментариев)\b",source,re.I))
