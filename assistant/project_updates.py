@@ -577,6 +577,12 @@ def prepare(proposal: Proposal, source_message: str = ""):
         decisions.append(decision)
         records.append({"Тема": decision.topic, "Решение / изменение": decision.content})
     proposal.new_decisions = decisions
+    if not proposal.waiting_actions:
+        candidate = waiting_report.explicit_open_candidate(source_message)
+        if candidate is not None:
+            proposal.waiting_actions = [candidate]
+        elif waiting_report.mentions_client_wait(source_message):
+            rejected.append('Ожидание заказчика обнаружено, но событие не выделено однозначно. Уточни этап, материалы и дату передачи; срок автоматически не меняется.')
     if proposal.waiting_actions:
         # Waiting registration is opt-in and separate from ordinary patches.
         try:
