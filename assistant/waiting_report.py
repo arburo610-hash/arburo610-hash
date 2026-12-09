@@ -28,6 +28,25 @@ def _date(value, report_date, evidence):
         raise ValueError("Дата ожидания не подтверждена цитатой")
     return parsed
 
+
+def _material_mentioned(material, evidence):
+    """Match literal whole words or explicitly supported Russian case forms.
+
+    Do not use fuzzy similarity or discard distinguishing adjectives.
+    """
+    def normalise(text):
+        text = text.casefold().replace("ё", "е")
+        for pattern, lemma in (
+            (r"\bтестов(?:ая|ую|ой|ою|ая)\b", "тестовая"),
+            (r"\bстилистическ(?:ая|ую|ой|ою)\b", "стилистическая"),
+            (r"\bконцепци(?:я|ю|и|ей|ею|е)\b", "концепция"),
+        ):
+            text = re.sub(pattern, lemma, text)
+        return text
+    phrase = normalise(material.strip())
+    return bool(phrase and re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", normalise(evidence)))
+
+
 def build(action, source, current, today, project_id, *, report_date=None):
     evidence = action.evidence.strip()
     if not evidence or evidence not in source or "?" in evidence:
@@ -53,7 +72,7 @@ def build(action, source, current, today, project_id, *, report_date=None):
     }
     if not re.search(patterns[action.action],evidence,re.I):
         raise ValueError("Не подтверждён тип события")
-    if not action.material.strip() or action.material.casefold() not in evidence.casefold():
+    if not action.material.strip() or not (action.material.casefold() in evidence.casefold() if action.action == "open" else _material_mentioned(action.material, evidence)):
         raise ValueError("Материалы не названы в цитате")
     if action.action == "response":
         if not re.search(r"\b(?:комментар\w*|отзыв\w*|ответ\w*|согласовани\w*|правк\w*|обратн\w*\s+связ\w*)\b",evidence,re.I):
@@ -79,6 +98,9 @@ def build(action, source, current, today, project_id, *, report_date=None):
     event = old[1]
     if event.stage != action.stage or event.material.casefold() != action.material.casefold():
         raise ValueError("Не совпадают этап или материалы")
+    matches = [v[1] for v in current.values() if v[1].stage == action.stage and v[1].resumed is None and _material_mentioned(v[1].material, evidence)]
+    if len(matches) != 1 or matches[0].event_id != event.event_id:
+        raise ValueError("Материалы соответствуют нескольким ожиданиям или ожидание неактуально")
     field = "response" if action.action == "response" else "resumed"
     if getattr(event,field) is not None:
         raise ValueError("Дата уже зарегистрирована")
