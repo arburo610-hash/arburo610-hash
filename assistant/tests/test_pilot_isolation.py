@@ -118,3 +118,29 @@ class WaitingFallbackTest(TestCase):
             result=p.prepare(proposal,source)
             self.assertEqual(len(result.waiting_actions),1)
             self.assertEqual(result.waiting_actions[0].stage,2)
+
+
+    def test_resume_russian_case_preserves_identity(self):
+        import waiting_report as w
+        from dataclasses import replace
+        from datetime import date
+        source = "01.12.2026 отправила заказчику тестовую стилистическую концепцию второго этапа и жду обратной связи."
+        today = date(2026,12,10)
+        _, event = w.build(w.explicit_open_candidate(source),source,{},today,"synthetic")
+        event = replace(event,response=date(2026,12,7))
+        current = {event.event_id:("v1",event)}
+        report = "07.12.2026 возобновила работу над тестовой стилистической концепцией второго этапа."
+        action = w.WaitingAction(action="resume",stage=2,material=event.material,event_date="2026-12-07",evidence=report,event_id=event.event_id,expected_version="v1")
+        version, updated = w.build(action,report,current,today,"synthetic")
+        self.assertEqual(version,"v1")
+        self.assertEqual(updated.resumed,date(2026,12,7))
+        self.assertEqual(updated.material,event.material)
+        self.assertEqual(updated.event_id,event.event_id)
+        self.assertEqual(updated.response,event.response)
+        self.assertIsNone(updated.contract_excludes)
+        other = replace(event,event_id="other")
+        with self.assertRaises(ValueError):
+            w.build(action,report,{**current,"other":("v2",other)},today,"synthetic")
+        for bad in ("07.12.2026 не возобновила работу над тестовой стилистической концепцией второго этапа.", "07.12.2026 возобновила работу над другой концепцией второго этапа."):
+            with self.assertRaises(ValueError):
+                w.build(action.model_copy(update={"evidence":bad}),bad,current,today,"synthetic")
