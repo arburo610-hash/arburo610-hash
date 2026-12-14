@@ -104,8 +104,8 @@ def save_pilot_snapshot(project_name, project_id, pult_id, today):
     if os.environ.get("FORECAST_HISTORY_ENABLED","false").lower() != "true":
         raise PermissionError("Forecast history disabled")
     contour = sheets._active_contour()
-    if contour is not contour_config.PILOT or project_name != "ЖК ОСТРОВ":
-        raise PermissionError("Forecast history allowed only for pilot OSTROV")
+    if contour not in (contour_config.PILOT, contour_config.WORK) or project_name != "ЖК ОСТРОВ":
+        raise PermissionError("Forecast history allowed only for authorized OSTROV")
     if pult_id != contour.pult_id or project_id != contour.projects.get(project_name):
         raise PermissionError("Wrong pilot target")
     # Use the same exact-target guard and lock as the waiting registry.
