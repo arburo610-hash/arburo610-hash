@@ -843,8 +843,8 @@ async def save_forecast_after_waiting(project, target, pult):
     import forecast_history
     if (os.environ.get("FORECAST_HISTORY_ENABLED","false").lower() != "true"
             or project != "ЖК ОСТРОВ"
-            or pult != contour_config.PILOT.pult_id
-            or target != contour_config.PILOT.projects.get(project)):
+            or not any(pult == c.pult_id and target == c.projects.get(project)
+                       for c in (contour_config.PILOT, contour_config.WORK))):
         return ""
     try:
         count = await foreground_sheets(forecast_history.save_pilot_snapshot,
