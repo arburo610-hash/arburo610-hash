@@ -33,7 +33,9 @@ MIGRATION = Contour(
     }),
 )
 # Promotion retains the verified destinations, but not the confirmation scope.
-WORK = Contour("work", MIGRATION.pult_id, MIGRATION.projects)
+WORK = Contour("work", MIGRATION.pult_id, MappingProxyType({
+    "ЖК ОСТРОВ": MIGRATION.projects["ЖК ОСТРОВ"],
+}))
 CONTOURS = MappingProxyType({c.name: c for c in (PILOT, MIGRATION, WORK)})
 
 
