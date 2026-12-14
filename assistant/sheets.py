@@ -31,7 +31,10 @@ def _active_contour():
         return None
     if not name:
         name = "pilot"  # compatibility with the pinned pilot environment
-    if configured == PULT_ID:
+    if name == "work":
+        if configured != PULT_ID or os.environ.get("WORK_OSTROV_ENABLED", "false").lower() != "true":
+            raise PermissionError("Рабочий контур ОСТРОВА не активирован")
+    elif configured == PULT_ID:
         raise PermissionError("Рабочий Пульт не может быть изолированным контуром")
     try:
         redirects = json.loads(raw or "{}")
